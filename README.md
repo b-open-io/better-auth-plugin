@@ -100,6 +100,9 @@ bun add @better-auth/oauth-provider
 
 # ./payload (Payload CMS integration)
 bun add payload-auth
+
+# ./agent (accept Sigma agents at your service; @bsv/sdk 4.3 or newer)
+bun add @bsv/sdk
 ```
 
 Tested ranges (see the changelog for 0.0.104): `better-auth` and
@@ -713,6 +716,96 @@ export const auth = betterAuth({
 Roles are attached to both `session.user.roles` and `user.roles` as a comma-separated string, updated on every session creation and session fetch.
 
 ---
+
+## Agents at your service (`/agent`)
+
+An AI agent can act for its owner at your service with nobody present. The
+agent keeps its own key. Its authority is the permission its owner's wallet
+signed in Sigma's Add agent: a BRC-169 delegation certificate naming the
+agent's key. The agent calls you over BRC-103 mutual authentication (BRC-104
+over HTTP) with its own key and sends that certificate with a keyring for your
+key. There is no bearer token.
+
+### Which key is yours
+
+Your service's agent key is its **BRC-103 identity key**: the key your BRC-104
+server signs the handshake at `POST /.well-known/auth` with. BRC-103 carries a
+certificate's fields to exactly that key (a verifiable certificate's keyring
+is made for the session peer), so an agent learns it from the handshake and
+nothing else is published. Use a key kept for this, not your OAuth client key.
+
+### The service
+
+Run a BRC-104 server with that key (for Express,
+`@bsv/auth-express-middleware`), and check each agent request inside it:
+
+```ts
+import { createAgentCheck } from "@sigma-auth/better-auth-plugin/agent";
+
+const agents = createAgentCheck({
+  sigmaUrl: "https://auth.sigmaidentity.com",
+  serviceKey: process.env.SERVICE_AGENT_KEY, // 64 hex; the BRC-104 server's key
+});
+
+// Inside the BRC-104 authenticated route:
+const verdict = await agents.verify({
+  identityKey: req.auth.identityKey, // from the BRC-104 layer, never the body
+  delegation: req.body.delegation,
+  scope: "mint",
+  satoshis: 1200, // give it for every action that spends
+});
+if (!verdict.ok) {
+  return res.status(403).json({ error: verdict.code, message: verdict.message });
+}
+// Act for verdict.principalIdentityKey (the owner, verdict.delegator), via verdict.agentIdentityKey.
+```
+
+`verify` refuses, and never throws, unless every check passes, in this order:
+the request was signed by the certificate's subject; the owner's signature
+holds; the keyring opens every field with your key; the permission has not
+expired and covers `scope`, within its cap when `satoshis` is given; then, all
+at once, Sigma says the permission is on (`POST {sigmaUrl}/api/brc169/delegations/verify`),
+the owner's `@handle@domain` resolves to the signer (BRC-169 section 5.7), and
+the certificate's revocation output is unspent on WhatsOnChain. A lookup that
+does not answer is a refusal.
+
+Every outbound request reaches public HTTPS addresses only, pinned to the
+address that was checked, without redirects, 5 seconds and 64 KiB at most.
+Pass `fetch` only for tests or a local Sigma.
+
+| Code | Meaning |
+| --- | --- |
+| `INVALID_REQUEST` | No BRC-103 key, a scope that is not one BRC-169 token, or a bad amount. |
+| `INVALID_PRESENTATION` | No delegation certificate, or no keyring. |
+| `SUBJECT_MISMATCH` | The key that signed the request is not the certificate's subject. |
+| `BAD_SIGNATURE` | The owner's signature does not verify. |
+| `FIELDS_UNREVEALED` | The keyring does not open every field for your key. |
+| `INVALID_FIELDS` | The opened fields do not follow BRC-169. |
+| `EXPIRED` | The permission has expired. |
+| `EXPIRY_HEIGHT_UNVERIFIABLE` | The permission ends at a block height, which is not checked. |
+| `ACTION_OUT_OF_SCOPE` | The owner's grant does not cover `scope`. |
+| `CAP_REQUIRED` / `CAP_EXCEEDED` | The action spends and there is no cap, or it is over the cap. |
+| `SWITCHED_OFF` | Sigma says the owner switched the permission off. |
+| `REVOKED` / `REVOCATION_UNKNOWN` | The off switch is spent, or its state could not be read. |
+| `ROOT_DELEGATOR_UNRESOLVED` / `ROOT_CERTIFIER_MISMATCH` | The owner's handle did not resolve, or belongs to another key. |
+
+### The agent
+
+```ts
+import { presentAgentPermission } from "@sigma-auth/better-auth-plugin/agent";
+
+const response = await presentAgentPermission({
+  url: "https://service.example/api/mint",
+  agentKey, // the agent's own private key, 64 hex
+  permission, // the certificate the owner signed
+  subjectKeyring, // the field keys that came with it
+  body: { collectionId: "..." },
+});
+```
+
+It learns the service's key from the handshake (`serviceIdentityKey(url, wallet)`
+does only that), builds the keyring for it, sends the request pinned to that
+key, and never pays. `sigma agent present` in `@sigma-auth/cli` does the same.
 
 ## Provider plugin (running your own auth server)
 

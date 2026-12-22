@@ -219,6 +219,7 @@ const ENTRY_EXTRAS: Record<string, string[]> = {
 	"./next": [],
 	"./payload": [],
 	"./provider": ["@bsv/sdk", "@neondatabase/serverless"],
+	"./agent": ["@bsv/sdk"],
 };
 
 describe("documented install matrix", () => {
