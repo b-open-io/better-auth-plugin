@@ -100,7 +100,7 @@ export interface SigmaProviderOptions {
 	 * so the copy makes the row show whichever identity signed in last. A host
 	 * that serves identity claims itself (userinfo and `customIdTokenClaims`
 	 * reading the profile of the grant's `referenceId`) should set `false`: the
-	 * provider then writes nothing to `user` and skips the profile reads.
+	 * provider then writes nothing to `user` and skips the profile read that copies a name and image onto it (other profile reads, such as the schema check at sign-up, still run).
 	 */
 	syncProfileToUser?: boolean;
 

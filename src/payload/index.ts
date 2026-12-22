@@ -56,7 +56,7 @@ interface PayloadWithBetterAuth {
 	}) => Promise<{
 		docs: Array<{ id: number | string; emailVerified?: boolean }>;
 	}>;
-	findByID: (args: {
+	findByID?: (args: {
 		collection: string;
 		id: string | number;
 	}) => Promise<{ id: number | string; emailVerified?: boolean }>;
@@ -166,9 +166,10 @@ export interface PayloadCallbackResult extends TokenExchangeResult {
  *     return payload.create({
  *       collection: "users",
  *       data: {
- *         email: sigmaUser.email,
+ *         // email is set only when Sigma verified it
+ *         email: sigmaUser.email ?? `${sigmaUser.sub}@sigma.identity`,
  *         name: sigmaUser.name,
- *         emailVerified: true,
+ *         emailVerified: Boolean(sigmaUser.email),
  *         role: ["subscriber"], // Custom role
  *         bapId: sigmaUser.bap_id,
  *       },
@@ -334,12 +335,20 @@ export function createPayloadCallbackHandler(config: PayloadCallbackConfig) {
 										],
 									});
 									if (!account) return null;
-									const found = await payload
-										.findByID({
-											collection: usersCollection,
-											id: account.userId,
-										})
-										.catch(() => null);
+									const found = await (payload.findByID
+										? payload
+												.findByID({
+													collection: usersCollection,
+													id: account.userId,
+												})
+												.catch(() => null)
+										: payload
+												.find({
+													collection: usersCollection,
+													where: { id: { equals: account.userId } },
+													limit: 1,
+												})
+												.then((r) => r.docs[0] ?? null));
 									return found
 										? {
 												id: String(found.id),
@@ -358,6 +367,7 @@ export function createPayloadCallbackHandler(config: PayloadCallbackConfig) {
 										? { id: String(doc.id), emailVerified: doc.emailVerified }
 										: null;
 								},
+								syntheticEmail: `${result.user.sub}@sigma.identity`,
 								linking: betterAuthContext.options.account?.accountLinking,
 							},
 							result.user,

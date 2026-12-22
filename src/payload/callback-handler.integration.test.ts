@@ -145,4 +145,28 @@ describe("createPayloadCallbackHandler user resolution", () => {
 		expect(second.isNewUser).toBe(false);
 		expect(db.user).toHaveLength(1);
 	});
+
+	test("a person created by 0.0.103 with a placeholder address is found again", async () => {
+		const { handler, db } = boot(undefined, [
+			{ ...victim, id: "old-1", email: "s9@sigma.identity" },
+		]);
+		mockSigma({ sub: "s9", email_verified: false });
+		const body = (await (await handler(request())).json()) as Row;
+		expect(body.payloadUserId).toBe("old-1");
+		expect(body.isNewUser).toBe(false);
+		expect(db.user).toHaveLength(1);
+		expect(db.account?.some((a) => a.accountId === "s9")).toBe(true);
+	});
+
+	test("an adapter without findByID still resolves a linked account", async () => {
+		const { handler, db } = boot(undefined, [
+			{ ...victim, id: "old-2", email: "s8@sigma.identity" },
+		]);
+		mockSigma({ sub: "s8", email_verified: false });
+		await handler(request());
+		mockSigma({ sub: "s8", email_verified: false });
+		const body = (await (await handler(request())).json()) as Row;
+		expect(body.payloadUserId).toBe("old-2");
+		expect(db.user).toHaveLength(1);
+	});
 });

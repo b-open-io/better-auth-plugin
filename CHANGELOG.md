@@ -34,8 +34,10 @@ One release for everything below; it includes the unreleased work after 0.0.103.
 - A stale `src/next/index.ts.rej` file.
 
 ### Notes for users
+- A person a Payload app created with 0.0.103 without a verified address (placeholder `<sub>@sigma.identity` address) is found again on the next sign-in under the same linking rules, and gets the account record then.
+- The Payload `getPayloadAuth` object no longer needs `findByID`; when it has one it is used, otherwise `find` by id.
 - Apps that use the callbacks and relied on an unverified Sigma address matching an existing account will now get a new account or a 403. That is the fix.
-- A token request whose form repeats a field that was not signed, whose Basic header names another client, or whose `grant_type` is not `authorization_code` or `refresh_token` is refused (the last was already so).
+- A token request whose form repeats a field that was not signed, whose Basic header names another client, or whose `grant_type` is not `authorization_code`, `refresh_token` or one listed in `additionalGrantTypes` is refused (the last was already so).
 - Not changed, with reasons: the provider still reads the `profile` table with raw queries and fails closed on a missing column (issue #4: moving those reads behind an application-owned resolver needs a sigma-auth endpoint first); `syncProfileToUser` defaults to `true` so apps whose id_token `name` comes from `user.name` keep working.
 
 ## 0.0.103

@@ -351,9 +351,10 @@ export interface BetterAuthCallbackResult extends TokenExchangeResult {
  *     return adapter.create({
  *       model: "user",
  *       data: {
- *         email: sigmaUser.email,
+ *         // email is set only when Sigma verified it
+ *         email: sigmaUser.email ?? `${sigmaUser.sub}@sigma.identity`,
  *         name: sigmaUser.name,
- *         emailVerified: true,
+ *         emailVerified: Boolean(sigmaUser.email),
  *         bapId: sigmaUser.bap_id,
  *         role: "subscriber", // Custom field
  *         createdAt: new Date(),

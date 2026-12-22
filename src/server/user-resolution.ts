@@ -23,6 +23,12 @@ export interface ResolutionDeps<U extends ResolvableUser> {
 	/** The user that owns the Sigma account row for this subject, if any. */
 	findByAccount(accountId: string): Promise<U | null>;
 	findByEmail(email: string): Promise<U | null>;
+	/**
+	 * The placeholder address earlier releases stored for a person Sigma had no
+	 * address for. Looked up last, under the same linking rules as any address,
+	 * so people created by an earlier release are found again.
+	 */
+	syntheticEmail?: string;
 	linking?: LinkingRules;
 }
 
@@ -69,8 +75,10 @@ export async function resolveSigmaUser<U extends ResolvableUser>(
 	if (owner) return { user: owner, matchedBy: "account" };
 
 	const email = verifiedEmail(claims);
-	if (!email) return { user: null, matchedBy: null };
-	const byEmail = await deps.findByEmail(email);
+	let byEmail = email ? await deps.findByEmail(email) : null;
+	if (!byEmail && deps.syntheticEmail) {
+		byEmail = await deps.findByEmail(deps.syntheticEmail);
+	}
 	if (!byEmail) return { user: null, matchedBy: null };
 
 	const rules = deps.linking ?? {};
