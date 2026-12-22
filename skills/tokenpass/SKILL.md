@@ -160,7 +160,6 @@ import { createAuthClient } from "better-auth/client";
 import { sigmaClient } from "@sigma-auth/better-auth-plugin/client";
 
 export const authClient = createAuthClient({
-  baseURL: "https://auth.sigmaidentity.com",
   plugins: [
     sigmaClient({
       preferLocal: true,  // Auto-detect local TokenPass

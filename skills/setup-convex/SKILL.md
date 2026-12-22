@@ -21,10 +21,10 @@ Guide for integrating Sigma Auth (Bitcoin-native authentication) into a Convex a
 ## Installation
 
 ```bash
-bun add @convex-dev/better-auth@0.10.10 better-auth@1.4.9 @sigma-auth/better-auth-plugin
+bun add @convex-dev/better-auth@latest better-auth@~1.7.25 @sigma-auth/better-auth-plugin
 ```
 
-> `@convex-dev/better-auth@0.10.10` has a strict peer dependency on `better-auth@1.4.9`.
+> `@convex-dev/better-auth` 0.13 needs `better-auth` 1.7.25 or a later 1.7 release, and `convex` 1.25 or later.
 
 ## Quick Start
 

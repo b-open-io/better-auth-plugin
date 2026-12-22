@@ -1,6 +1,6 @@
 {
   "name": "sigma-auth",
-  "version": "0.0.8",
+  "version": "0.0.9",
   "description": "Sigma Auth implementation skills with an optional Siggy custom-agent adapter for Codex",
   "author": {
     "name": "b-open-io",

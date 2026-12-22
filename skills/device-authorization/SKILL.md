@@ -1,265 +1,136 @@
 ---
 name: device-authorization
-description: This skill should be used when the user asks to "implement device auth", "add device authorization", "authenticate desktop app", "authenticate CLI tool", "device code flow", "RFC 8628", "poll for token", "get user info after device auth", or mentions authenticating apps that can't handle browser redirects. Provides step-by-step guidance for device authorization with Sigma Identity.
-version: 0.1.0
+description: This skill should be used when the user asks to "implement device auth", "add device authorization", "authenticate desktop app", "authenticate CLI tool", "sign an agent in", "connect to an MCP server that uses Sigma", "device code flow", "RFC 8628", or "poll for token". Picks the right Sigma sign-in for CLIs, desktop apps, agents and devices without a browser, and covers the device code flow.
+version: 0.2.0
 ---
 
-# Device Authorization Flow (RFC 8628)
+# Signing in from a CLI, a desktop app, an agent or a device
 
-Authenticate desktop apps, CLI tools, and devices without browser redirect capability using Sigma Identity.
+## Pick the flow
 
-## When to Use
+| You need | Use |
+| --- | --- |
+| A service that uses Sigma, such as an MCP server | [Sign in to a service](#sign-in-to-a-service-that-uses-sigma) |
+| Tokens for your own app, and the program can open a browser | [Register your own client](#register-your-own-client), with a localhost callback |
+| Only to know who is at a device that can't open a browser | [Device code](#device-code) |
+| A program that acts for someone, with its own keys and limits | An agent: https://sigmaidentity.com/docs/guides/agents |
 
-- **Desktop apps** (Electron, Tauri) that need cross-origin auth
-- **CLI tools** that can't open browser windows reliably
-- **TV/IoT apps** with limited input capability
-- Any app where OAuth redirect flow is impractical
+## Sign in to a service that uses Sigma
 
-## Flow Overview
+To use a service that signs people in with Sigma, such as an MCP server:
 
+1. Add the service's MCP address to your client, for example `https://mcp.mintflow.me`.
+2. The service answers 401 and names Sigma. Your client registers itself and opens Sigma in the person's browser.
+3. The person signs in and approves. Your client receives its token by itself.
+
+That is the whole path. There is no API token to create, copy or paste, and nothing to set up at Sigma first. If your client cannot open a browser, give the person the link.
+
+## Register your own client
+
+If you write your own client, register it first. No sign-in is needed:
+
+```bash
+curl -X POST https://auth.sigmaidentity.com/api/auth/oauth2/register \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "client_name": "My agent",
+    "application_type": "native",
+    "redirect_uris": ["http://localhost:8787/callback"],
+    "token_endpoint_auth_method": "none",
+    "grant_types": ["authorization_code", "refresh_token"],
+    "response_types": ["code"]
+  }'
 ```
-1. App requests device code from Sigma
-2. User visits verification URL in browser
-3. User enters code and approves
-4. App polls for token (receives access_token when approved)
-5. App fetches user info with Bearer token
-```
 
-## Endpoints
+Send `application_type` every time you register:
 
-All endpoints are on `https://auth.sigmaidentity.com`:
+- `"native"` when you run on the person's own computer, with a callback such as `http://localhost:8787/callback`, `http://127.0.0.1:8787/callback` or a custom scheme.
+- `"web"` when you are hosted, with an `https` callback.
 
-| Endpoint | Method | Purpose |
-|----------|--------|---------|
-| `/api/auth/device/code` | POST | Get device_code and user_code |
-| `/api/auth/device/token` | POST | Poll for access_token |
-| `/api/auth/oauth2/userinfo` | GET | Fetch user info with Bearer token |
+Also send `"token_endpoint_auth_method": "none"`. Without it, Sigma registers an app that needs its own signing key: registration works, but sign-in fails later. The port of a localhost callback may differ at sign-in; the host and path must match what you registered.
 
-## Implementation
+**Error: `web clients require https redirect URIs on non-loopback hosts`.** You registered a localhost callback as a web app. Register again with `"application_type": "native"`. Nothing is wrong with the service or the person's account.
 
-### Step 1: Request Device Code
+Then use the authorization code flow with PKCE (S256), and name the service as `resource`. Keep only the newest refresh token. Using an old one again ends all of that person's sign-ins to your app, on every device. Code: https://sigmaidentity.com/docs/setup/public-client
+
+## Device code
+
+A device shows a code, the person approves it in a browser, and the device learns who they are. **That is all it can do.** The session can read who signed in and sign out, nothing else. It lasts 30 days from approval and is not renewed.
+
+### 1. Ask for a code
 
 ```typescript
-const authUrl = "https://auth.sigmaidentity.com";
+const SIGMA = "https://auth.sigmaidentity.com";
+const CLIENT_ID = "your-client-id";
 
-const response = await fetch(`${authUrl}/api/auth/device/code`, {
+const response = await fetch(`${SIGMA}/api/auth/device/code`, {
   method: "POST",
   headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({
-    client_id: "your-app-name",
-    scope: "openid profile",
-  }),
+  body: JSON.stringify({ client_id: CLIENT_ID, scope: "openid profile" }),
 });
-
-const deviceAuth = await response.json();
-// {
-//   device_code: "abc123...",
-//   user_code: "ABCD-1234",
-//   verification_uri: "https://auth.sigmaidentity.com/device",
-//   verification_uri_complete: "https://auth.sigmaidentity.com/device?code=ABCD-1234",
-//   expires_in: 900,
-//   interval: 5
-// }
+if (!response.ok) throw new Error(`Device code failed: ${response.status}`);
+const device = await response.json();
+// device_code, user_code, verification_uri, verification_uri_complete,
+// expires_in (900 seconds), interval (5 seconds)
 ```
 
-### Step 2: Show User Code & Open Browser
+Show `user_code` and `verification_uri`. Keep `device_code` private. The person should approve only if they started this themselves.
 
-Display the user code prominently and open the verification URL:
-
-```typescript
-// Display to user
-console.log(`Enter code: ${deviceAuth.user_code}`);
-console.log(`Visit: ${deviceAuth.verification_uri}`);
-
-// Or open browser directly with pre-filled code
-openBrowser(deviceAuth.verification_uri_complete);
-```
-
-### Step 3: Poll for Token
-
-Poll at the specified interval until user approves:
+### 2. Wait for approval
 
 ```typescript
-async function pollForToken(deviceCode: string, interval: number): Promise<string> {
-  const pollInterval = interval * 1000;
-
+async function waitForApproval(deviceCode: string, interval: number) {
+  let wait = interval * 1000;
   while (true) {
-    await new Promise(r => setTimeout(r, pollInterval));
-
-    const response = await fetch(`${authUrl}/api/auth/device/token`, {
+    await new Promise((resolve) => setTimeout(resolve, wait));
+    const response = await fetch(`${SIGMA}/api/auth/device/token`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         grant_type: "urn:ietf:params:oauth:grant-type:device_code",
         device_code: deviceCode,
-        client_id: "your-app-name",
+        client_id: CLIENT_ID,
       }),
     });
-
+    if (response.status === 429) {
+      const seconds = Number(response.headers.get("Retry-After")) || interval;
+      wait = Math.max(wait, seconds * 1000);
+      continue;
+    }
     const data = await response.json();
-
-    if (data.access_token) {
-      return data.access_token;
+    if (data.access_token) return data.access_token as string;
+    if (data.error === "authorization_pending") continue;
+    if (data.error === "slow_down") {
+      wait += 5000;
+      continue;
     }
-
-    // Handle error cases per RFC 8628
-    switch (data.error) {
-      case "authorization_pending":
-        continue; // Keep polling
-      case "slow_down":
-        pollInterval += 5000; // Increase interval
-        continue;
-      case "expired_token":
-        throw new Error("Code expired - please restart");
-      case "access_denied":
-        throw new Error("User denied authorization");
-      default:
-        throw new Error(data.error || "Unknown error");
-    }
+    // expired_token: start again. access_denied: stop.
+    throw new Error(data.error ?? `Device sign-in failed: ${response.status}`);
   }
 }
 ```
 
-### Step 4: Fetch User Info
+`access_token` here is a Sigma session, not an OAuth access token. There is no refresh token or ID token, and it does not work at `/api/auth/oauth2/userinfo`.
 
-Use the access token to get user details:
-
-```typescript
-const userInfoRes = await fetch(`${authUrl}/api/auth/oauth2/userinfo`, {
-  headers: {
-    Authorization: `Bearer ${accessToken}`,
-  },
-});
-
-const userInfo = await userInfoRes.json();
-// {
-//   sub: "user-id-123",
-//   name: "satoshi",
-//   email: "user@example.com",
-//   picture: "https://...",
-//   bap_id: "bap-identity-key",  // Sigma-specific
-//   pubkey: "03abc..."           // Sigma-specific
-// }
-```
-
-## User Info Response Fields
-
-Standard OIDC claims:
-- `sub` - User ID (use as userId)
-- `name` - Display name
-- `email` - Email address
-- `picture` - Avatar URL
-
-Sigma-specific claims:
-- `bap_id` - BAP identity key (use as bapId)
-- `pubkey` - User's public key
-- `bap` - Full BAP profile (JSON string)
-
-## CORS Configuration
-
-For cross-origin requests from localhost or desktop apps, these endpoints allow any origin:
-- `/api/auth/device/code`
-- `/api/auth/device/token`
-- `/api/auth/oauth2/userinfo`
-
-Security is enforced via the access token, not origin validation.
-
-## Error Handling
-
-| Error | Meaning | Action |
-|-------|---------|--------|
-| `authorization_pending` | User hasn't approved yet | Continue polling |
-| `slow_down` | Polling too fast | Increase interval by 5s |
-| `expired_token` | Code expired (15 min default) | Restart flow |
-| `access_denied` | User denied request | Show error to user |
-
-## Complete Example
+### 3. Read who signed in
 
 ```typescript
-async function deviceAuth() {
-  const authUrl = "https://auth.sigmaidentity.com";
-
-  // 1. Get device code
-  const codeRes = await fetch(`${authUrl}/api/auth/device/code`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ client_id: "my-app", scope: "openid profile" }),
-  });
-  const deviceAuth = await codeRes.json();
-
-  // 2. Show code to user
-  console.log(`Code: ${deviceAuth.user_code}`);
-  openBrowser(deviceAuth.verification_uri_complete);
-
-  // 3. Poll for token
-  const accessToken = await pollForToken(
-    deviceAuth.device_code,
-    deviceAuth.interval
-  );
-
-  // 4. Fetch user info
-  const userRes = await fetch(`${authUrl}/api/auth/oauth2/userinfo`, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
-  const user = await userRes.json();
-
-  return {
-    userId: user.sub,
-    bapId: user.bap_id,
-    name: user.name,
-    image: user.picture,
-  };
-}
+const session = await fetch(`${SIGMA}/api/auth/get-session`, {
+  headers: { Authorization: `Bearer ${token}` },
+}).then((r) => r.json());
+// session.user.id says who it is. An email can be missing.
 ```
 
-## Security Considerations
+To sign out, send `POST /api/auth/sign-out` with the same header. Any other address refuses it; under `/api/auth` that is 403 with `device_session_restricted`.
 
-- Device codes expire after 15 minutes (configurable)
-- Polling is rate-limited (5s default interval)
-- Access tokens are short-lived (1 hour default)
-- No client_secret required - security comes from user approval
-- User must explicitly approve on auth.sigmaidentity.com
+## Opening the browser from Tauri
 
-## Agent Identity Use Case
-
-The device authorization flow is the primary mechanism for **AI agent authentication**. Agents (Claude Code bots, autonomous services, CLI tools) cannot handle browser redirects but need verifiable BAP identities.
-
-### How It Works for Agents
-
-1. **Agent requests device code** — the agent process calls the device endpoint programmatically
-2. **Human owner approves** — the owner authenticates at `/device` with their BAP identity and approves the agent
-3. **Agent receives OAuth token** — the token contains BAP claims (`bap_id`, `pubkey`) linking the agent to the owner's identity
-4. **Member key delegation** — the agent operates with a derived member key, not the owner's master key
-5. **Agent authenticates to services** — standard OAuth token accepted by any app that trusts Sigma
-
-### ClawNet Trust Scoring
-
-ClawNet queries the agent's BAP identity to compute a trust score (0-100) based on:
-- **Attestation history** — how long the identity has been active on-chain
-- **Skill signatures** — AIP-signed skill attestations from verified authors
-- **Cross-attestation** — endorsements from other trusted identities
-- **Version continuity** — consistent identity across updates
-
-Higher trust scores enable greater agent autonomy: more skills, higher spending limits, less human-in-the-loop approval required.
-
-## Tauri/Desktop Integration
-
-For Tauri apps, use the shell plugin to open the browser:
-
-```rust
-// In Tauri command
-use tauri_plugin_shell::ShellExt;
-
-app.shell().open(verification_url, None)?;
-```
-
-Or from JavaScript:
 ```typescript
 import { open } from "@tauri-apps/plugin-shell";
-await open(deviceAuth.verification_uri_complete);
+await open(device.verification_uri_complete);
 ```
 
 ## Reference
 
-- [RFC 8628 - Device Authorization Grant](https://datatracker.ietf.org/doc/html/rfc8628)
-- [Better Auth Device Authorization](https://www.better-auth.com/docs/plugins/device-authorization)
+- https://sigmaidentity.com/docs/guides/device-authorization
+- [RFC 8628](https://datatracker.ietf.org/doc/html/rfc8628)

@@ -85,40 +85,22 @@ console.log(sig);
 
 ## Sigma Auth Integration
 
-### Better Auth Plugin Setup
+Signing people in with Sigma works the same with or without TokenPass. Follow the `setup-nextjs` skill for the server and callback, then let the client use TokenPass for signatures:
 
 ```typescript
-// lib/auth.ts
-import { betterAuth } from 'better-auth';
-import { sigmaAuthPlugin } from '@sigma-auth/better-auth-plugin';
+// lib/auth-client.ts
+import { createAuthClient } from 'better-auth/react';
+import { sigmaClient } from '@sigma-auth/better-auth-plugin/client';
 
-export const auth = betterAuth({
+export const authClient = createAuthClient({
   plugins: [
-    sigmaAuthPlugin({
-      tokenPassUrl: 'http://localhost:21000',
-      // Optional: customize callback URL
-      callbackUrl: '/api/auth/callback/sigma'
+    sigmaClient({
+      preferLocal: true, // use TokenPass when it is running
+      localServerUrl: 'http://localhost:21000'
     })
   ]
 });
 ```
-
-### OAuth Callback Handler
-
-```typescript
-// app/api/auth/callback/sigma/route.ts
-import { auth } from '@/lib/auth';
-
-export async function GET(request: Request) {
-  return auth.handler(request);
-}
-
-export async function POST(request: Request) {
-  return auth.handler(request);
-}
-```
-
-### Frontend Login Button
 
 ```tsx
 // components/SigmaLoginButton.tsx
@@ -127,14 +109,15 @@ export async function POST(request: Request) {
 import { authClient } from '@/lib/auth-client';
 
 export function SigmaLoginButton() {
-  const handleLogin = async () => {
-    await authClient.signIn.sigma({
-      callbackUrl: '/dashboard'
-    });
-  };
-
   return (
-    <button onClick={handleLogin}>
+    <button
+      onClick={() =>
+        authClient.signIn.sigma({
+          clientId: process.env.NEXT_PUBLIC_SIGMA_CLIENT_ID!,
+          callbackURL: '/auth/sigma/callback' // the callback page, not where people go next
+        })
+      }
+    >
       Sign in with Sigma
     </button>
   );
