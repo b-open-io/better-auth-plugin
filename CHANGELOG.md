@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- The token endpoint hook now refuses a request whose `Authorization: Basic` header names a different client than the body's `client_id` (or cannot be decoded). Better Auth acts as the header's client, so a valid Bitcoin signature for one app could be paired with another signed app's client secret. A header that names the same client, or no header, behaves as before.
+
 ## 0.0.102
 
 ### Fixed

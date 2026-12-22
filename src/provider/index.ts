@@ -16,6 +16,7 @@ import {
 import { parseAuthToken, verifyAuthToken } from "bitcoin-auth";
 import { z } from "zod";
 import { sha256Base64UrlNoPad } from "../utils/webcrypto.js";
+import { assertBasicHeaderNamesThisClient } from "./basic-header-client.js";
 
 /**
  * Hash a token using SHA-256, matching oauth-provider's storeTokens: "hashed"
@@ -596,6 +597,11 @@ export const sigmaProvider = (
 							}
 
 							const client = clients[0] as OAuthClient;
+							assertBasicHeaderNamesThisClient(
+								ctx.headers,
+								ctx.request?.headers,
+								clientId,
+							);
 
 							// Validate client authentication via Bitcoin signature
 							const headers = new Headers(ctx.headers || {});
@@ -716,6 +722,11 @@ export const sigmaProvider = (
 							}
 
 							const client = clients[0] as OAuthClient;
+							assertBasicHeaderNamesThisClient(
+								ctx.headers,
+								ctx.request?.headers,
+								clientId,
+							);
 
 							// Validate client signature first
 							const headers = new Headers(ctx.headers || {});
