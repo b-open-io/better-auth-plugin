@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.103
+
+### Added
+- Opt-in `resolveOAuthClientAuthentication` on `sigmaProvider`. A server may classify a client as `"standard-public"`; only a non-disabled, `tokenEndpointAuthMethod: "none"` client with no `accountPubkey` and no `ownerBapId` is then allowed to skip the Bitcoin signature check on the `authorization_code` and `refresh_token` grants. Better Auth still validates PKCE, grant, redirect, scopes and tokens. Default off: without the option every client still needs a signature, exactly as in 0.0.102. A resolver that throws fails the request.
+
 ## 0.0.102
 
 ### Fixed

@@ -748,6 +748,10 @@ export const auth = betterAuth({
 
 By default the provider writes the `organization` and `member` rows for a BAP identity itself while enrolling a user, during sign-up and sign-in. That default is `true`, so setting nothing keeps the existing behaviour. Set it to `false` when the application creates the organization after its own profile row, e.g. sigma-auth, where `organization.id` carries a foreign key onto a profile the application writes later in the flow — with the option off the plugin performs no organization or member write at all and logs one debug line instead.
 
+### `resolveOAuthClientAuthentication` (opt-in, off by default)
+
+Without this option every client of `POST /oauth2/token` (both `authorization_code` and `refresh_token`) must send a valid Bitcoin-signed `X-Auth-Token`. A server that also registers standard public OAuth clients (PKCE, no key) can classify them itself: return `"standard-public"` from `resolveOAuthClientAuthentication(clientId, client)` and the signature check is skipped for that client only; Better Auth still validates PKCE, the grant, redirect URI, scopes and tokens. Any other return value, a throw or a rejection keeps the signature requirement (a throw fails the request). The client must also be enabled, have `tokenEndpointAuthMethod: "none"`, no secret, no `accountPubkey` and no `ownerBapId`, whatever the resolver says. The resolver receives a frozen copy of the row, is called on every request and must decide from the server's own record of how the client registered, never from request metadata.
+
 The provider plugin intercepts `POST /oauth2/token` to validate the Bitcoin-signed `X-Auth-Token` header — verifying the signature pubkey matches the `memberPubkey` registered for the OAuth client — and to update the user's name and avatar from their selected BAP profile once the token exchange succeeds.
 
 ---
