@@ -6,6 +6,7 @@ One release for everything below; it includes the unreleased work after 0.0.103.
 
 ### Security
 - **Sign-in no longer attaches to an existing user by an address Sigma has not verified.** The server callback plugin, the Next.js handler and the Payload handler matched a user by email even when Sigma reported `email_verified` as false, then stored the address as verified. They now find the person by the linked Sigma account first, use an email only when `email_verified` is exactly `true`, follow Better Auth's account-linking settings (`enabled`, `disableImplicitLinking`, `requireLocalEmailVerified`), and never mark an unverified address verified. A person without a verified address gets a synthetic address and `emailVerified: false`. If linking is not allowed the callback returns 403 `ACCOUNT_NOT_LINKED`. Update your apps to this release.
+- **Check existing accounts.** If 0.0.103 or earlier attached a Sigma account to the wrong person, that Sigma account still signs in as that person. This release does not repair those users.
 - Updates the BSV SDK past the versions named in PR #8 (Ty Everett).
 - The token hook refuses an `Authorization: Basic` header that names a different client than the body's `client_id`, or that cannot be decoded. The header is read exactly as Better Auth reads it (UTF-8, then one form value), so `+`, `%` and `&` in a client id can no longer make the two disagree. Before, a valid signature for the caller's own app could be paired with another signed app's client secret (PR #11).
 - A signed request is refused when the form carries a field, a repeated field or a value the signature did not cover. Before, a repeated field slipped past the text the signature was checked against.
@@ -24,13 +25,13 @@ One release for everything below; it includes the unreleased work after 0.0.103.
 - `additionalGrantTypes` names official grants (today `"client_credentials"`) to leave to Better Auth. Default none.
 - `syncProfileToUser` (default `true`, unchanged). `false` stops copying the selected identity's name and image onto `user` and skips the profile read (issue #9).
 - `email_verified` on `SigmaUserInfo` and a `SigmaHostUser` type for what host callbacks receive.
-- A match by address is refused (403 `ACCOUNT_NOT_LINKED`) when that user already has a DIFFERENT Sigma account. If an earlier release (0.0.103 or before) attached an address to the wrong person, check those users: they are not repaired for you.
+- A match by address is refused (403 `ACCOUNT_NOT_LINKED`) when that user already has a DIFFERENT Sigma account.
 - The Next.js and Payload callback routes accept only `application/json` and refuse an `Origin` that is not the app's own (415 and 403), so another site cannot sign a visitor into its own account.
 - The default `SigmaCWISigner` iframe gets the same `allow` value as the other signer, from one shared function.
 - Peer ranges: `@bsv/sdk ^2.5.0 || ^4.3.0`, `bsv-bap ^0.1.23 || ^0.3.7`, `payload-auth ^1.9.4 || ^3.0.0` (the earlier `^0.6.0` matched no published version).
 
 ### Changed
-- Host callbacks (`findUser`, `createUser`, `updateUser`) now receive `SigmaHostUser`: `email` is always a string (the verified address, or the person's placeholder address), `email_verified` is a boolean, and an unverified address Sigma reported is only in `unverified_email`. `email` is never undefined, so a lookup such as Prisma's `where: { email }` can never become "no filter". `exchangeCodeForTokens` and `createCallbackHandler` still return the raw userinfo; `SigmaUserInfo.email` there is optional and unverified until `email_verified` is true.
+- Host callbacks (`findUser`, `createUser`, `updateUser`) now receive `SigmaHostUser`: `email` is always a string (the verified address, or the person's placeholder address), `email_verified` is a boolean, and an unverified address Sigma reported is only in `unverified_email`. `email` is never undefined, so a lookup such as Prisma's `where: { email }` can never become "no filter". `exchangeCodeForTokens` and `createCallbackHandler` still return the raw userinfo; `SigmaUserInfo.email` there is optional and unverified until `email_verified` is true. TypeScript code that reads it must now handle `undefined`.
 - A verified address is lower-cased once, for lookup and for storing.
 - Every development dependency is at its latest release: better-auth and @better-auth/oauth-provider 1.7.31, @bsv/sdk 4.3.0, bsv-bap 0.3.7, @neondatabase/serverless 1.2.2, @better-fetch/fetch 1.3.3, zod 4.6.7, biome 2.6.11, typescript 7.1.2, @types/bun 1.5.0, @types/node 26.6.12. Tests that use the TypeScript compiler API use `@typescript/typescript6`, because TypeScript 7 does not expose it.
 

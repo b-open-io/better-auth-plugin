@@ -343,7 +343,7 @@ Then generate the schema:
 
 ```bash
 cd convex/betterAuth
-BETTER_AUTH_URL=http://localhost:3000 BETTER_AUTH_SECRET=dummy npx @better-auth/cli generate -y
+BETTER_AUTH_URL=http://localhost:3000 BETTER_AUTH_SECRET=dummy npx auth@latest generate -y
 ```
 
 **Delete the temporary file immediately after generation:**
@@ -410,7 +410,7 @@ EOF
 
 # Generate
 cd convex/betterAuth
-BETTER_AUTH_URL=http://localhost:3000 BETTER_AUTH_SECRET=dummy npx @better-auth/cli generate -y
+BETTER_AUTH_URL=http://localhost:3000 BETTER_AUTH_SECRET=dummy npx auth@latest generate -y
 
 # Clean up
 rm convex/betterAuth/auth.ts

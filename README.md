@@ -411,7 +411,7 @@ const signerType = authClient.sigma.getSignerType(); // "local" | "iframe" | nul
 The plugin extends your Better Auth schema. **Do not hand-write these tables** — run the CLI to generate them:
 
 ```bash
-npx @better-auth/cli generate
+npx auth@latest generate
 ```
 
 This produces the complete Drizzle schema with all plugin fields. Run your migration tool (`drizzle-kit push`, etc.) after generating.
