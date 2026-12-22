@@ -51,11 +51,7 @@ export interface SigmaUserInfo extends Omit<User, "id"> {
  * Subscription tier levels
  */
 export type SubscriptionTier =
-	| "free"
-	| "plus"
-	| "pro"
-	| "premium"
-	| "enterprise";
+	"free" | "plus" | "pro" | "premium" | "enterprise";
 
 /**
  * Subscription status from auth server

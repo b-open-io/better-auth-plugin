@@ -356,9 +356,9 @@ export const createBapOrganization = (options?: BapOrganizationOptions) => {
 	});
 };
 
+export type { OrganizationOptions };
 // Re-export for convenience
 export { organization };
-export type { OrganizationOptions };
 
 /**
  * Sigma Auth provider plugin for Better Auth

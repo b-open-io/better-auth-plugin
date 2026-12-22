@@ -173,7 +173,7 @@ describe("single signing site", () => {
 	// duplication went unnoticed.
 	test("no entry point signs a session cookie on its own", async () => {
 		const { Glob } = await import("bun");
-		const ts = (await import("typescript")).default;
+		const ts = (await import("@typescript/typescript6")).default;
 		const repo = new URL("../../", import.meta.url);
 
 		const offenders: string[] = [];

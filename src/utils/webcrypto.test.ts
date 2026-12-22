@@ -53,7 +53,7 @@ describe("the reference implementation under test", () => {
 	// devDependency exactly is not enough on its own — if Better Auth moves to a
 	// new utils release, this assertion fails and the reference gets refreshed
 	// rather than silently drifting.
-	test("is pinned to the exact version @better-auth/core peers", async () => {
+	test("is the version @better-auth/core accepts", async () => {
 		const repo = new URL("../../", import.meta.url);
 		const manifest = (await Bun.file(new URL("package.json", repo)).json()) as {
 			devDependencies?: Record<string, string>;
@@ -61,10 +61,22 @@ describe("the reference implementation under test", () => {
 		const core = (await Bun.file(
 			new URL("node_modules/@better-auth/core/package.json", repo),
 		).json()) as { peerDependencies?: Record<string, string> };
+		const installed = (await Bun.file(
+			new URL("node_modules/@better-auth/utils/package.json", repo),
+		).json()) as { version: string };
 
+		// The reference is the exact utils release we test against, and core
+		// must accept it. A new utils release fails here until the reference
+		// is refreshed rather than drifting silently.
 		expect(manifest.devDependencies?.["@better-auth/utils"]).toBe(
-			core.peerDependencies?.["@better-auth/utils"] ?? "<missing>",
+			installed.version,
 		);
+		expect(
+			Bun.semver.satisfies(
+				installed.version,
+				core.peerDependencies?.["@better-auth/utils"] ?? "<missing>",
+			),
+		).toBe(true);
 	});
 });
 
