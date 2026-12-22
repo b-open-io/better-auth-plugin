@@ -18,5 +18,6 @@ export {
 	type AgentCheckRefusal,
 	type AgentCheckRequest,
 	type AgentCheckResult,
+	type AgentSpend,
 	createAgentCheck,
 } from "./service.js";

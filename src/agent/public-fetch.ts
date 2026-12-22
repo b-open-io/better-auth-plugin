@@ -215,12 +215,20 @@ function send(
 					reject(new Error("unexpected status"));
 					return;
 				}
-				resolve(
-					new Response(
-						status === 204 || status === 304 ? null : Buffer.concat(chunks),
-						{ status },
-					),
-				);
+				// A Response refuses a body with 204, 205 or 304, and throws for a
+				// status it does not accept: neither may escape this listener.
+				try {
+					resolve(
+						new Response(
+							status === 204 || status === 205 || status === 304
+								? null
+								: Buffer.concat(chunks),
+							{ status },
+						),
+					);
+				} catch (error) {
+					reject(error);
+				}
 			});
 			incoming.on("error", reject);
 		});

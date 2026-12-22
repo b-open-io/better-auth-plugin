@@ -8,6 +8,7 @@
 import {
 	type Base64String,
 	Certificate,
+	PrivateKey,
 	ProtoWallet,
 	type PubKeyHex,
 	PublicKey,
@@ -148,10 +149,19 @@ function stringMap(value: unknown, what: string): Record<string, string> {
 }
 
 function outpoint(value: unknown): string {
-	const string =
-		typeof value === "object" && value !== null
-			? `${(value as { txid?: unknown }).txid}.${(value as { vout?: unknown }).vout}`
-			: value;
+	let string = value;
+	if (typeof value === "object" && value !== null) {
+		const { txid, vout } = value as { txid?: unknown; vout?: unknown };
+		if (
+			typeof txid !== "string" ||
+			typeof vout !== "number" ||
+			!Number.isSafeInteger(vout) ||
+			vout < 0
+		) {
+			throw new WireError("revocationOutpoint must be txid.vout");
+		}
+		string = `${txid}.${vout}`;
+	}
 	const match = typeof string === "string" ? OUTPOINT.exec(string) : null;
 	if (!match || Number(match[2]) > 0xff_ff_ff_ff) {
 		throw new WireError("revocationOutpoint must be txid.vout");
@@ -316,12 +326,12 @@ function assertDomain(value: string): void {
 	}
 }
 
-/** `@handle@domain`, normalized and without a tag: the only form that resolves. */
+/** `@handle@domain` without a tag, lowercased: the only form that resolves. */
 export function parseDomainHandle(value: string): {
 	handle: string;
 	domain: string;
 } {
-	const match = /^@([^@+]+)@([^@]+)$/.exec(value);
+	const match = /^@([^@+]+)@([^@]+)$/.exec(value.toLowerCase());
 	const handle = match?.[1];
 	const domain = match?.[2];
 	if (!(handle && domain && HANDLE.test(handle))) {
@@ -359,8 +369,8 @@ function utcInstant(value: string | undefined): Date {
 export function parseDelegationTerms(
 	fields: Record<string, string>,
 ): DelegationTerms {
-	const delegator = fields.delegator ?? "";
-	parseDomainHandle(delegator);
+	const { handle, domain } = parseDomainHandle(fields.delegator ?? "");
+	const delegator = `@${handle}@${domain}`;
 	const scopeText = fields.scope ?? "";
 	const scope = scopeText === "*" ? "*" : scopeText.split(",");
 	if (scope !== "*" && !scope.every((token) => SCOPE_TOKEN.test(token))) {
@@ -387,4 +397,23 @@ export function parseDelegationTerms(
 	if (totalCap !== undefined) terms.totalCap = totalCap;
 	if (expiryHeight !== undefined) terms.expiryHeight = expiryHeight;
 	return terms;
+}
+
+const CURVE_ORDER = BigInt(
+	"0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141",
+);
+
+/**
+ * A secp256k1 private key from exactly 64 hex characters, refused unless
+ * 0 < k < n: the SDK would quietly reduce a larger value to another key.
+ */
+export function privateKeyFromHex(value: unknown, what: string): PrivateKey {
+	if (typeof value !== "string" || !/^[0-9a-fA-F]{64}$/.test(value)) {
+		throw new TypeError(`${what} must be a private key in 64 hex characters`);
+	}
+	const k = BigInt(`0x${value}`);
+	if (k === 0n || k >= CURVE_ORDER) {
+		throw new TypeError(`${what} is not a valid secp256k1 private key`);
+	}
+	return PrivateKey.fromHex(value);
 }

@@ -13,11 +13,11 @@ import {
 	AuthFetch,
 	MasterCertificate,
 	Peer,
-	PrivateKey,
 	ProtoWallet,
 	SimplifiedFetchTransport,
 	type WalletInterface,
 } from "@bsv/sdk";
+import { privateKeyFromHex } from "./certificate.js";
 
 /** The signed delegation certificate, as the owner's wallet issued it. */
 export interface AgentPermission {
@@ -45,8 +45,6 @@ export interface PresentOptions {
 	body?: Record<string, unknown>;
 	method?: string;
 }
-
-const PRIVATE_KEY_HEX = /^[0-9a-fA-F]{64}$/;
 
 function asWallet(wallet: ProtoWallet): WalletInterface {
 	return wallet as unknown as WalletInterface;
@@ -79,10 +77,9 @@ export async function serviceIdentityKey(
 export async function presentAgentPermission(
 	options: PresentOptions,
 ): Promise<Response> {
-	if (!PRIVATE_KEY_HEX.test(options.agentKey)) {
-		throw new TypeError("agentKey must be a private key in 64 hex characters");
-	}
-	const wallet = new ProtoWallet(PrivateKey.fromHex(options.agentKey));
+	const wallet = new ProtoWallet(
+		privateKeyFromHex(options.agentKey, "agentKey"),
+	);
 	const serviceKey = await serviceIdentityKey(options.url, wallet);
 	const { permission } = options;
 	const keyring = await MasterCertificate.createKeyringForVerifier(

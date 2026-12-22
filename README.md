@@ -745,6 +745,20 @@ import { createAgentCheck } from "@sigma-auth/better-auth-plugin/agent";
 const agents = createAgentCheck({
   sigmaUrl: "https://auth.sigmaidentity.com",
   serviceKey: process.env.SERVICE_AGENT_KEY, // 64 hex; the BRC-104 server's key
+  // Needed only if agents spend. Each is one atomic statement on your database.
+  reserve: async ({ principalIdentityKey, serialNumber, satoshis, totalCap }) => {
+    await sql`INSERT INTO agent_spend (principal, serial, spent)
+              VALUES (${principalIdentityKey}, ${serialNumber}, 0)
+              ON CONFLICT DO NOTHING`;
+    const held = await sql`UPDATE agent_spend SET spent = spent + ${satoshis}
+              WHERE principal = ${principalIdentityKey} AND serial = ${serialNumber}
+                AND spent + ${satoshis} <= ${totalCap}`;
+    return held.count === 1;
+  },
+  release: async ({ principalIdentityKey, serialNumber, satoshis }) => {
+    await sql`UPDATE agent_spend SET spent = spent - ${satoshis}
+              WHERE principal = ${principalIdentityKey} AND serial = ${serialNumber}`;
+  },
 });
 
 // Inside the BRC-104 authenticated route:
@@ -753,26 +767,37 @@ const verdict = await agents.verify({
   delegation: req.body.delegation,
   scope: "mint",
   satoshis: 1200, // give it for every action that spends
-  spent: spentSoFar, // what this permission already spent here; needed when it has a totalCap
 });
 if (!verdict.ok) {
   return res.status(403).json({ error: verdict.code, message: verdict.message });
 }
-// Act for verdict.principalIdentityKey (the owner, verdict.delegator), via verdict.agentIdentityKey.
+try {
+  // Act for verdict.principalIdentityKey (the owner, verdict.delegator), via verdict.agentIdentityKey.
+} catch (error) {
+  await verdict.release?.(); // the action failed: give the reserved amount back
+  throw error;
+}
 ```
 
 `verify` refuses, and never throws, unless every check passes, in this order:
 the request was signed by the certificate's subject; the owner's signature
 holds; the keyring opens every field with your key; the permission has not
 expired and covers `scope`; when `satoshis` is given, it is within the
-per-action cap (`perActionCap`, or `totalCap` when that is unset) and, under a
-`totalCap`, `spent + satoshis` stays within it. You keep `spent`: the running
-total per `principalIdentityKey` and `serialNumber`, increased after each action
-you carry out. Then, all
-at once, Sigma says the permission is on (`POST {sigmaUrl}/api/brc169/delegations/verify`),
-the owner's `@handle@domain` resolves to the signer (BRC-169 section 5.7), and
-the certificate's revocation output is unspent on WhatsOnChain. A lookup that
-does not answer is a refusal.
+per-action cap (`perActionCap`, or `totalCap` when that is unset) and within
+`totalCap`. Then, all at once, Sigma says the permission is on
+(`POST {sigmaUrl}/api/brc169/delegations/verify`), the owner's `@handle@domain`
+resolves to the signer (BRC-169 section 5.7), and the certificate's revocation
+output is unspent on WhatsOnChain. A lookup that does not answer is a refusal.
+
+Last, for an action that spends under a permission with a `totalCap`, `verify`
+calls your `reserve` once. The running total is yours to keep, per
+`principalIdentityKey` and `serialNumber`, and `reserve` must add `satoshis` to
+it in one atomic conditional step, as the `UPDATE ... WHERE spent + amount <=
+totalCap` above does, so that two requests at once cannot both pass a total
+only one fits. `false`, or an error, refuses with `CAP_EXCEEDED`. A passing
+verdict then carries `release()`: call it if the action fails, and it calls
+your `release` with the same amount, once. Give `reserve` and `release`
+together; without them, a spend under a `totalCap` is refused.
 
 Every outbound request reaches public HTTPS addresses only, pinned to the
 address that was checked, without redirects, 5 seconds and 64 KiB at most.
@@ -780,7 +805,7 @@ Pass `fetch` only for tests or a local Sigma.
 
 | Code | Meaning |
 | --- | --- |
-| `INVALID_REQUEST` | No BRC-103 key, a scope that is not one BRC-169 token, a bad amount, or no `spent` under a `totalCap`. |
+| `INVALID_REQUEST` | No BRC-103 key, a scope that is not one BRC-169 token, a bad amount, or a spend under a `totalCap` with no `reserve`. |
 | `INVALID_PRESENTATION` | No delegation certificate, or no keyring. |
 | `SUBJECT_MISMATCH` | The key that signed the request is not the certificate's subject. |
 | `BAD_SIGNATURE` | The owner's signature does not verify. |
@@ -789,7 +814,7 @@ Pass `fetch` only for tests or a local Sigma.
 | `EXPIRED` | The permission has expired. |
 | `EXPIRY_HEIGHT_UNVERIFIABLE` | The permission ends at a block height, which is not checked. |
 | `ACTION_OUT_OF_SCOPE` | The owner's grant does not cover `scope`. |
-| `CAP_REQUIRED` / `CAP_EXCEEDED` | The action spends and there is no cap, or it is over the per-action cap or would pass the total. |
+| `CAP_REQUIRED` / `CAP_EXCEEDED` | The action spends and there is no cap, or it is over a cap, or `reserve` did not hold it. |
 | `SWITCHED_OFF` | Sigma says the owner switched the permission off. |
 | `REVOKED` / `REVOCATION_UNKNOWN` | The off switch is spent, or its state could not be read. |
 | `ROOT_DELEGATOR_UNRESOLVED` / `ROOT_CERTIFIER_MISMATCH` | The owner's handle did not resolve, or belongs to another key. |

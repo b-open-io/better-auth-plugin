@@ -23,7 +23,7 @@
  * Nothing here caches, retries, or runs in the background.
  */
 
-import { PrivateKey, ProtoWallet } from "@bsv/sdk";
+import { ProtoWallet } from "@bsv/sdk";
 import {
 	type CertificateWire,
 	isCompressedPublicKey,
@@ -33,6 +33,7 @@ import {
 	parseDelegationTerms,
 	parseDomainHandle,
 	parseHandleCertificate,
+	privateKeyFromHex,
 	signatureHolds,
 	WireError,
 } from "./certificate.js";
@@ -71,6 +72,31 @@ export interface AgentCheckOptions {
 	 * 64 KiB at most. Tests and a local Sigma pass their own.
 	 */
 	fetch?: typeof fetch;
+	/**
+	 * Holds `satoshis` against the permission's `totalCap` in one atomic step,
+	 * such as `UPDATE spend SET spent = spent + $satoshis WHERE principal = $1
+	 * AND serial = $2 AND spent + $satoshis <= $totalCap`, inserting the row at
+	 * zero first. True when the amount fit and is now held; false when it did
+	 * not, which refuses with CAP_EXCEEDED. Called only for an action that
+	 * spends under a permission with a `totalCap`, and only once every other
+	 * check has passed. Required before such an action can pass.
+	 */
+	reserve?: (spend: AgentSpend) => Promise<boolean>;
+	/**
+	 * Gives back what `reserve` held, for an action that then failed:
+	 * `spent = spent - $satoshis` for the same row. Called through the
+	 * verdict's `release()`, at most once per reservation. Required with `reserve`.
+	 */
+	release?: (spend: AgentSpend) => Promise<void>;
+}
+
+/** One action's spend under one permission, as `reserve` and `release` receive it. */
+export interface AgentSpend {
+	/** The owner's identity key. With `serialNumber`, the key to keep the running total under. */
+	principalIdentityKey: string;
+	serialNumber: string;
+	satoshis: number;
+	totalCap: number;
 }
 
 export interface AgentCheckRequest {
@@ -89,13 +115,6 @@ export interface AgentCheckRequest {
 	 * value: the permission must then carry a cap (section 9.3) that covers it.
 	 */
 	satoshis?: number;
-	/**
-	 * What this permission has already spent at this service, in satoshis.
-	 * The service keeps that running total per (principalIdentityKey,
-	 * serialNumber) and adds `satoshis` after each action it carries out.
-	 * Required for an action that spends under a permission with a `totalCap`.
-	 */
-	spent?: number;
 }
 
 export type AgentCheckResult =
@@ -112,8 +131,13 @@ export type AgentCheckResult =
 			expiry: Date;
 			/** Most one action may spend (section 9.3.4: `totalCap` when unset). */
 			perActionCap?: number;
-			/** Most the permission may spend in all; the service tracks the total. */
+			/** Most the permission may spend in all, held through `reserve`. */
 			totalCap?: number;
+			/**
+			 * Present when `satoshis` were reserved against `totalCap`. Call it if
+			 * the action then fails, so the amount counts against nothing.
+			 */
+			release?: () => Promise<void>;
 	  }
 	| { ok: false; code: AgentCheckRefusal; message: string };
 
@@ -127,7 +151,6 @@ type Refusal = Extract<AgentCheckResult, { ok: false }>;
 
 const SKEW_MS = 60_000;
 const SCOPE_TOKEN = /^[a-z0-9-]{1,32}(?::[a-z0-9_.-]{1,64})?$/;
-const PRIVATE_KEY_HEX = /^[0-9a-fA-F]{64}$/;
 const TXID = /^[0-9a-f]{64}$/;
 const NULL_TXID = "0".repeat(64);
 const WHATSONCHAIN = "https://api.whatsonchain.com/v1/bsv/main";
@@ -228,14 +251,30 @@ async function spendState(
 			new URL(`${WHATSONCHAIN}/tx/hash/${txid}`),
 		);
 		const outputs = transaction.body?.vout;
+		const output: unknown = Array.isArray(outputs) ? outputs[vout] : undefined;
 		return transaction.status === 200 &&
 			transaction.body?.txid === txid &&
-			Array.isArray(outputs) &&
-			vout < outputs.length
+			typeof output === "object" &&
+			output !== null &&
+			(output as { n?: unknown }).n === vout
 			? "unspent"
 			: "unknown";
 	} catch {
 		return "unknown";
+	}
+}
+
+/** Section 5.7.3: major version 1, in the `1.x` form the BRC writes. */
+function isVersionOne(value: unknown): boolean {
+	return typeof value === "string" && /^1\.\d+$/.test(value);
+}
+
+function isHttpsUrl(value: unknown): boolean {
+	if (typeof value !== "string") return false;
+	try {
+		return new URL(value).protocol === "https:";
+	} catch {
+		return false;
 	}
 }
 
@@ -264,9 +303,9 @@ async function resolveHandle(
 		const handles = metanet?.handles;
 		if (
 			manifest.status !== 200 ||
+			!handles ||
 			!isCompressedPublicKey(trustKey) ||
-			typeof handles?.version !== "string" ||
-			handles.version.split(".")[0] !== "1"
+			!isVersionOne(handles.version)
 		) {
 			return null;
 		}
@@ -281,6 +320,9 @@ async function resolveHandle(
 		const binding = answer.body;
 		if (
 			answer.status !== 200 ||
+			!isVersionOne(binding?.metanetHandles) ||
+			!isHttpsUrl(binding?.messagebox) ||
+			!(Number.isSafeInteger(binding?.ttl) && (binding?.ttl as number) >= 0) ||
 			binding?.handle !== handle ||
 			binding.domain !== domain ||
 			binding.revoked !== false ||
@@ -372,7 +414,7 @@ async function checkLocally(
 			"no BRC-103 identity key for this request",
 		);
 	}
-	if (!SCOPE_TOKEN.test(request.scope)) {
+	if (typeof request.scope !== "string" || !SCOPE_TOKEN.test(request.scope)) {
 		return refuse(
 			"INVALID_REQUEST",
 			"the scope is not one BRC-169 scope token",
@@ -384,10 +426,6 @@ async function checkLocally(
 		!(Number.isSafeInteger(satoshis) && satoshis >= 0)
 	) {
 		return refuse("INVALID_REQUEST", "satoshis must be a whole number");
-	}
-	const { spent } = request;
-	if (spent !== undefined && !(Number.isSafeInteger(spent) && spent >= 0)) {
-		return refuse("INVALID_REQUEST", "spent must be a whole number");
 	}
 	let certificate: CertificateWire;
 	try {
@@ -460,22 +498,25 @@ async function checkLocally(
 				`the action spends more than the cap of ${perActionCap}`,
 			);
 		}
-		if (totalCap !== undefined) {
-			if (spent === undefined) {
-				return refuse(
-					"INVALID_REQUEST",
-					"the permission caps its total spend, so pass what it has spent",
-				);
-			}
-			if (spent + satoshis > totalCap) {
-				return refuse(
-					"CAP_EXCEEDED",
-					`the action would take the permission past its total of ${totalCap}`,
-				);
-			}
+		if (totalCap !== undefined && satoshis > totalCap) {
+			return refuse(
+				"CAP_EXCEEDED",
+				`the action spends more than the total of ${totalCap}`,
+			);
 		}
 	}
 	return { certificate, perActionCap, terms, totalCap };
+}
+
+function releaseOnce(
+	release: (spend: AgentSpend) => Promise<void>,
+	spend: AgentSpend,
+): () => Promise<void> {
+	let done: Promise<void> | undefined;
+	return () => {
+		done ??= release({ ...spend });
+		return done;
+	};
 }
 
 /**
@@ -484,14 +525,13 @@ async function checkLocally(
  */
 export function createAgentCheck(options: AgentCheckOptions): AgentCheck {
 	const sigma = checkedSigmaUrl(options.sigmaUrl);
-	if (!PRIVATE_KEY_HEX.test(options.serviceKey)) {
-		throw new TypeError(
-			"serviceKey must be a private key in 64 hex characters",
-		);
-	}
-	const key = PrivateKey.fromHex(options.serviceKey);
+	const key = privateKeyFromHex(options.serviceKey, "serviceKey");
 	const wallet = new ProtoWallet(key);
 	const send = options.fetch ?? publicFetch;
+	const { reserve, release } = options;
+	if ((reserve === undefined) !== (release === undefined)) {
+		throw new TypeError("give reserve and release together");
+	}
 	return {
 		serviceIdentityKey: key.toPublicKey().toString(),
 		async verify(request) {
@@ -526,6 +566,35 @@ export function createAgentCheck(options: AgentCheckOptions): AgentCheck {
 						"the permission's off switch could not be read",
 					);
 				}
+				const { satoshis } = request;
+				const { totalCap } = local;
+				let held: AgentSpend | undefined;
+				if (satoshis !== undefined && totalCap !== undefined) {
+					if (!reserve) {
+						return refuse(
+							"INVALID_REQUEST",
+							"the permission caps its total spend and this service keeps no total",
+						);
+					}
+					held = {
+						principalIdentityKey: certificate.certifier,
+						satoshis,
+						serialNumber: certificate.serialNumber,
+						totalCap,
+					};
+					let fits = false;
+					try {
+						fits = (await reserve({ ...held })) === true;
+					} catch {
+						fits = false;
+					}
+					if (!fits) {
+						return refuse(
+							"CAP_EXCEEDED",
+							`the action would take the permission past its total of ${totalCap}`,
+						);
+					}
+				}
 				return {
 					agentIdentityKey: certificate.subject,
 					delegator: terms.delegator,
@@ -537,7 +606,8 @@ export function createAgentCheck(options: AgentCheckOptions): AgentCheck {
 					...(local.perActionCap === undefined
 						? {}
 						: { perActionCap: local.perActionCap }),
-					...(local.totalCap === undefined ? {} : { totalCap: local.totalCap }),
+					...(totalCap === undefined ? {} : { totalCap }),
+					...(held && release ? { release: releaseOnce(release, held) } : {}),
 				};
 			} catch {
 				return refuse("INVALID_REQUEST", "the check could not run");
