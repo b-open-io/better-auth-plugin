@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.105
+
+### Fixed
+- **An app that names itself only in its credentials can finish sign-in.** The token hook refused any request with no `client_id` in the form. OAuth lets a client leave it out when its `Authorization: Basic` header (RFC 6749 section 2.3.1) or its signed client assertion (`private_key_jwt`, RFC 7523 section 3) names it. So an app registered with `client_secret_basic` could register but never get a token, and an app that signs with its own key (as ChatGPT's client document asks to) failed if it left `client_id` out. The hook now reads the client from that credential, only for an app the server classes as `"better-auth-client"`, and Better Auth still checks the secret or the assertion. A Basic header together with an assertion, an assertion whose `iss` and `sub` differ, and a Bitcoin-signed or public app with no `client_id` in the form are still refused.
+
 ## 0.0.104
 
 One release for everything below; it includes the unreleased work after 0.0.103.

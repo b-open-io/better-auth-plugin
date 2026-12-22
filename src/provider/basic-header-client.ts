@@ -72,3 +72,53 @@ export function assertBasicHeaderNamesThisClient(
 		}
 	}
 }
+
+const CLIENT_ASSERTION_TYPE =
+	"urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
+
+/** The client a signed assertion claims to be, read as Better Auth reads it (`sub`, else `iss`). Unverified. */
+function assertionClientId(assertion: string): string | undefined {
+	const payload = assertion.split(".")[1];
+	if (!payload) return undefined;
+	try {
+		const claims = JSON.parse(
+			new TextDecoder().decode(decodeBase64(payload)),
+		) as Record<string, unknown>;
+		const named = claims.sub ?? claims.iss;
+		return typeof named === "string" && named ? named : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * The client a token request names through its credentials when its body has
+ * no client_id: the Basic header (RFC 6749 2.3.1), else a jwt-bearer client
+ * assertion (RFC 7523 3). Unverified: it only chooses the row to judge, and
+ * Better Auth then authenticates that client. Undefined when the two header
+ * sources disagree, when neither credential names a client, or when a Basic
+ * header and an assertion are both sent (a request must use one method).
+ */
+export function credentialClientId(
+	fields: Record<string, unknown>,
+	headers: Headers | undefined | null,
+	requestHeaders: Headers | undefined | null,
+): string | undefined {
+	const basic = new Set<string | undefined>();
+	for (const source of [headers, requestHeaders]) {
+		const value = source?.get("authorization");
+		if (value === null || value === undefined) continue;
+		basic.add(/^basic\s/i.test(value) ? basicClientId(value) : undefined);
+	}
+	const hasAssertion = fields.client_assertion !== undefined;
+	if (basic.size > 0) {
+		if (basic.size !== 1 || hasAssertion) return undefined;
+		return [...basic][0];
+	}
+	if (
+		fields.client_assertion_type !== CLIENT_ASSERTION_TYPE ||
+		typeof fields.client_assertion !== "string"
+	)
+		return undefined;
+	return assertionClientId(fields.client_assertion);
+}
