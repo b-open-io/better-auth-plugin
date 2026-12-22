@@ -316,7 +316,8 @@ export interface SigmaClientOptions {
  * import { sigmaClient } from "@sigma-auth/better-auth-plugin/client";
  *
  * export const authClient = createAuthClient({
- *   baseURL: "https://auth.sigmaidentity.com",
+ *   // No baseURL: this client talks to your own app. The plugin finds Sigma
+ *   // through NEXT_PUBLIC_SIGMA_AUTH_URL.
  *   plugins: [sigmaClient({ preferLocal: true })],
  * });
  *

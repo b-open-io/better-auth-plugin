@@ -123,7 +123,6 @@ import { oauthProvider } from "@better-auth/oauth-provider";
 import { sigmaProvider } from "@sigma-auth/better-auth-plugin/provider";
 
 betterAuth({
-  account: { identityStrategy: "provider-id" },
   plugins: [sigmaProvider(), oauthProvider({ /* ... */ })],
 });
 ```
@@ -141,7 +140,9 @@ NEXT_PUBLIC_SIGMA_AUTH_URL=https://auth.sigmaidentity.com
 SIGMA_ACCOUNT_PRIVATE_KEY=your-wif-private-key   # server-side only
 ```
 
-Get your client ID and register your redirect URI at [sigmaidentity.com/developers](https://sigmaidentity.com/developers).
+Sign in at [auth.sigmaidentity.com](https://auth.sigmaidentity.com), open **OAuth Clients**, and register your app with its exact callback address and the public key that matches `SIGMA_ACCOUNT_PRIVATE_KEY`.
+
+The callback helpers in this package always sign with that key. An app with no server to keep a key on can use Sigma without this package: register it as a public client and use any OAuth library with PKCE.
 
 ### 2. Configure the auth client
 
@@ -151,7 +152,8 @@ import { createAuthClient } from "better-auth/client";
 import { sigmaClient } from "@sigma-auth/better-auth-plugin/client";
 
 export const authClient = createAuthClient({
-  baseURL: process.env.NEXT_PUBLIC_SIGMA_AUTH_URL || "https://auth.sigmaidentity.com",
+  // No baseURL: this client talks to your own app. The plugin finds Sigma
+  // through NEXT_PUBLIC_SIGMA_AUTH_URL.
   plugins: [sigmaClient()],
 });
 ```
@@ -182,10 +184,9 @@ function CallbackContent() {
 
   useEffect(() => {
     authClient.sigma.handleCallback(searchParams)
-      .then((result) => {
-        // Store tokens and user data in your state management solution
-        localStorage.setItem("sigma_user", JSON.stringify(result.user));
-        localStorage.setItem("sigma_access_token", result.access_token);
+      .then(() => {
+        // Do not keep tokens in localStorage. For a signed-in session, use
+        // createBetterAuthCallbackHandler in step 3: it sets an HttpOnly cookie.
         router.push("/");
       })
       .catch((err) => {
@@ -273,7 +274,7 @@ const authClient = createAuthClient({
 
 | Mode | When to use | Session management |
 |------|-------------|-------------------|
-| **Mode A — OAuth client** | Your app is separate from the auth server (most apps) | Tokens in localStorage or your state management |
+| **Mode A — OAuth client** | Your app is separate from the auth server (most apps) | Your own server session. Keep tokens on the server |
 | **Mode B — Same-domain** | You run Better Auth on the same domain as your app | Session cookies + `useSession` hook |
 
 ---
@@ -399,48 +400,9 @@ const { url, isLocal } = await authClient.sigma.detectServer();
 const signerType = authClient.sigma.getSignerType(); // "local" | "iframe" | null
 ```
 
-### Wallet management
+### Wallets, NFTs and subscription tiers
 
-```typescript
-// Get connected wallets for the current user
-const { wallets } = await authClient.wallet.getConnected();
-
-// Connect an additional wallet
-await authClient.wallet.connect(bapId, authToken, "yours");
-
-// Disconnect a wallet
-await authClient.wallet.disconnect(bapId, walletAddress);
-
-// Set primary wallet (for receiving NFTs)
-await authClient.wallet.setPrimary(bapId, walletAddress);
-```
-
-### NFT ownership
-
-```typescript
-// List all NFTs across connected wallets
-const { wallets, totalNFTs } = await authClient.nft.list();
-
-// Force refresh from blockchain
-const fresh = await authClient.nft.list(true);
-
-// Verify ownership of a collection or specific origin
-const { owns, count } = await authClient.nft.verifyOwnership({
-  collection: "collection-id",
-  minCount: 1,
-});
-```
-
-### Subscriptions
-
-```typescript
-// Get subscription status based on NFT ownership
-const status = await authClient.subscription.getStatus();
-// status: { tier: "free" | "plus" | "pro" | "premium" | "enterprise", isActive, features }
-
-// Check if current tier meets a minimum requirement
-const hasAccess = authClient.subscription.hasTier(status.tier, "pro");
-```
+`authClient.wallet`, `authClient.nft` and `authClient.subscription.getStatus()` call `/wallet/*` and `/subscription/status` under your own app's `/api/auth`. Sigma does not serve those addresses, so these methods work only if your server does. `authClient.subscription.hasTier(current, required)` compares two tiers locally.
 
 ---
 
@@ -653,9 +615,10 @@ export const POST = createPayloadCallbackHandler({
     return payload.create({
       collection: "users",
       data: {
-        email: sigmaUser.email || `${sigmaUser.sub}@sigma.identity`,
+        // Always a string: the verified address, or a placeholder.
+        email: sigmaUser.email,
         name: sigmaUser.name,
-        emailVerified: true,
+        emailVerified: sigmaUser.email_verified,
         bapId: sigmaUser.bap_id,
         role: ["subscriber"],
       },
@@ -765,7 +728,7 @@ export const auth = betterAuth({
       // Resolve Bitcoin pubkey to BAP identity
       resolveBAPId: async (pool, userId, pubkey, register) => {
         const result = await pool.query(
-          "SELECT bap_id FROM profile WHERE member_pubkey = $1",
+          "SELECT bap_id FROM profile WHERE account_pubkey = $1",
           [pubkey],
         );
         return result.rows[0]?.bap_id ?? null;
@@ -936,9 +899,12 @@ Ensure the `openid` scope is included in the authorization request. It is requir
 
 ### `email` is missing from the userinfo response
 
-Per OpenID Connect Core §5.4, scope values map to claim sets: `openid` returns `sub`, `profile` returns name/picture, and **`email` is a separate scope** that returns `email` and `email_verified`. If your client only requests `"openid profile"`, the userinfo response will not include an email — this is standard OIDC behavior, not a Sigma quirk.
+There are two normal reasons:
 
-Since `0.0.87` the plugin default is `"openid profile email"`, so email claims come back automatically. If you're on an older version, pass `scope: "openid profile email"` to `authClient.signIn.sigma()`. The real email is required for Better Auth's automatic account linking — without it, consumer apps that also support magic link or other email-based sign-in will end up with two separate user rows (one keyed by the real email, one keyed by a synthetic `<bap_id>@sigma.local` email).
+- The app did not ask for the `email` scope. The plugin asks for `openid profile email` by default.
+- The person has no confirmed email. Sigma gives an address only after its code is confirmed, so many people have none.
+
+Handle a missing email. Recognize people by `sub`, never by email alone. The callbacks already do this: see [How the callbacks find the person](#how-the-callbacks-find-the-person).
 
 ### Local signer not detected
 
