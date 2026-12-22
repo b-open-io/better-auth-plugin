@@ -22,6 +22,7 @@ import {
 	standardPublicMayProceed,
 	type TokenRequestView,
 } from "./oauth-client-authentication.js";
+import { type SignedBodyView, verifySignedRequest } from "./signed-body.js";
 
 /**
  * Hash a token using SHA-256, matching oauth-provider's storeTokens: "hashed"
@@ -662,26 +663,12 @@ export const sigmaProvider = (
 								});
 							}
 
-							// Get request body for signature verification
-							// OAuth standard: token endpoint uses application/x-www-form-urlencoded
-							// Reconstruct the URL-encoded string that the client signed
-							const bodyParams = new URLSearchParams();
-							for (const [key, value] of Object.entries(body)) {
-								if (value !== undefined && value !== null) {
-									bodyParams.set(key, String(value));
-								}
-							}
-							const bodyString = bodyParams.toString();
-
-							// Verify Bitcoin signature with body
-							// Use full path including /api/auth prefix since that's what the client signs
-							const verifyData = {
-								requestPath: "/api/auth/oauth2/token",
-								timestamp: parsed.timestamp,
-								body: bodyString,
-							};
-
-							const isValid = verifyAuthToken(authToken, verifyData, 5);
+							// Verify the Bitcoin signature over exactly what the library will read.
+							const isValid = await verifySignedRequest(
+								authToken,
+								parsed.timestamp,
+								ctx as unknown as SignedBodyView,
+							);
 							if (!isValid) {
 								throw new APIError("UNAUTHORIZED", {
 									error: "invalid_client",
@@ -786,22 +773,12 @@ export const sigmaProvider = (
 								});
 							}
 
-							// OAuth standard: token endpoint uses application/x-www-form-urlencoded
-							const bodyParams = new URLSearchParams();
-							for (const [key, value] of Object.entries(body)) {
-								if (value !== undefined && value !== null) {
-									bodyParams.set(key, String(value));
-								}
-							}
-							const bodyString = bodyParams.toString();
-
-							const verifyData = {
-								requestPath: "/api/auth/oauth2/token",
-								timestamp: parsed.timestamp,
-								body: bodyString,
-							};
-
-							const isValid = verifyAuthToken(authToken, verifyData, 5);
+							// Verify the Bitcoin signature over exactly what the library will read.
+							const isValid = await verifySignedRequest(
+								authToken,
+								parsed.timestamp,
+								ctx as unknown as SignedBodyView,
+							);
 							if (!isValid) {
 								throw new APIError("UNAUTHORIZED", {
 									error: "invalid_client",

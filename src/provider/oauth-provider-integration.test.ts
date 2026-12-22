@@ -25,6 +25,8 @@ type Row = Record<string, unknown>;
 interface BootOptions {
 	/** An application-level before hook that runs first (like sigma-auth's), correcting a resource spelling. */
 	rewriteResource?: { from: string; to: string };
+	/** Services the provider knows, with no per-client link required. */
+	resources?: string[];
 }
 
 async function boot(option: "on" | "off", extra: BootOptions = {}) {
@@ -78,8 +80,13 @@ async function boot(option: "on" | "off", extra: BootOptions = {}) {
 				allowDynamicClientRegistration: true,
 				allowUnauthenticatedClientRegistration: true,
 				scopes: ["openid", "profile", "offline_access"],
-				...(extra.rewriteResource && {
-					resources: [{ identifier: extra.rewriteResource.to }],
+				...((extra.rewriteResource || extra.resources) && {
+					resources: [
+						...new Set([
+							...(extra.resources ?? []),
+							...(extra.rewriteResource ? [extra.rewriteResource.to] : []),
+						]),
+					].map((identifier) => ({ identifier })),
 					enforcePerClientResources: false,
 				}),
 			}),
@@ -141,7 +148,7 @@ async function boot(option: "on" | "off", extra: BootOptions = {}) {
 	}
 	async function authorizationCode(
 		clientId: string,
-		resource?: string,
+		resource?: string | string[],
 	): Promise<string> {
 		const query = new URLSearchParams({
 			client_id: clientId,
@@ -151,8 +158,9 @@ async function boot(option: "on" | "off", extra: BootOptions = {}) {
 			response_type: "code",
 			scope: "openid profile offline_access",
 			state: "s",
-			...(resource && { resource }),
 		});
+		for (const value of [resource ?? []].flat())
+			query.append("resource", value);
 		const first = await call(`/oauth2/authorize?${query}`, {
 			headers: { ...JSON_ACCEPT, cookie },
 		});
@@ -491,6 +499,105 @@ for (const grant of ["authorization_code", "refresh_token"] as const) {
 			expect(
 				outcome(await h.post(h.enc(refresh), h.sign(key, h.enc(refresh)))),
 			).toEqual({ ok: true, error: undefined, description: undefined });
+		});
+	});
+}
+
+const SERVICE_A = "https://a.example";
+const SERVICE_B = "https://b.example";
+
+for (const grant of ["authorization_code", "refresh_token"] as const) {
+	describe(`real oauth-provider, ${grant}: the signature covers what was sent`, () => {
+		async function signedApp() {
+			const h = await boot("off", { resources: [SERVICE_A, SERVICE_B] });
+			const key = await h.keyedApp("signed-n", "none");
+			const code = await h.authorizationCode("signed-n", [
+				SERVICE_A,
+				SERVICE_B,
+			]);
+			return { h, key, code };
+		}
+		/** The form for the grant under test, plus a way to send raw text. */
+		async function form(
+			h: Awaited<ReturnType<typeof boot>>,
+			key: PrivateKey,
+			code: string,
+			extra: [string, string][] = [],
+		) {
+			const base = h.codeForm("signed-n", code);
+			if (grant === "authorization_code") {
+				return new URLSearchParams([...Object.entries(base), ...extra]);
+			}
+			const first = h.enc(base);
+			const exchanged = await h.post(first, h.sign(key, first));
+			if (!exchanged.refresh) throw new Error("control exchange failed");
+			return new URLSearchParams([
+				...Object.entries(h.refreshForm("signed-n", exchanged.refresh)),
+				...extra,
+			]);
+		}
+
+		test("two services in one request, signed as sent, are served", async () => {
+			const { h, key, code } = await signedApp();
+			const text = (
+				await form(h, key, code, [
+					["resource", SERVICE_A],
+					["resource", SERVICE_B],
+				])
+			).toString();
+			const result = await h.post(text, h.sign(key, text));
+			expect({ ok: result.ok, description: result.description }).toEqual({
+				ok: true,
+				description: undefined,
+			});
+		});
+
+		test("a one-service request signed the way the SDK signs it still verifies", async () => {
+			const { h, key, code } = await signedApp();
+			const text = (
+				await form(h, key, code, [["resource", SERVICE_A]])
+			).toString();
+			expect((await h.post(text, h.sign(key, text))).ok).toBe(true);
+		});
+
+		test("fields in another order than they were signed are refused, as before", async () => {
+			const { h, key, code } = await signedApp();
+			const params = await form(h, key, code, [["resource", SERVICE_A]]);
+			const signedText = params.toString();
+			const sent = new URLSearchParams([...params].reverse()).toString();
+			expect(sent).not.toBe(signedText);
+			expect((await h.post(sent, h.sign(key, signedText))).ok).toBe(false);
+		});
+
+		test("a service added after signing is refused", async () => {
+			const { h, key, code } = await signedApp();
+			const signedText = (
+				await form(h, key, code, [["resource", SERVICE_A]])
+			).toString();
+			const sent = `${signedText}&resource=${encodeURIComponent(SERVICE_B)}`;
+			const result = await h.post(sent, h.sign(key, signedText));
+			expect(result.ok).toBe(false);
+			expect(result.description ?? "").toMatch(/signature/i);
+		});
+
+		test("a service removed after signing is refused", async () => {
+			const { h, key, code } = await signedApp();
+			const params = await form(h, key, code, [
+				["resource", SERVICE_A],
+				["resource", SERVICE_B],
+			]);
+			const signedText = params.toString();
+			const sent = new URLSearchParams(
+				[...params].filter(([, value]) => value !== SERVICE_B),
+			).toString();
+			expect((await h.post(sent, h.sign(key, signedText))).ok).toBe(false);
+		});
+
+		test("a repeated client_id the signature did not cover is refused", async () => {
+			const { h, key, code } = await signedApp();
+			const signedText = (await form(h, key, code)).toString();
+			const sent = `${signedText}&client_id=another`;
+			expect((await h.post(sent, h.sign(key, signedText))).ok).toBe(false);
 		});
 	});
 }
