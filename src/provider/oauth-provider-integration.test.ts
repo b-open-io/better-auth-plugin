@@ -593,6 +593,29 @@ for (const grant of ["authorization_code", "refresh_token"] as const) {
 			expect((await h.post(sent, h.sign(key, signedText))).ok).toBe(false);
 		});
 
+		test("an extra repeated field added to a signed request is refused", async () => {
+			const { h, key, code } = await signedApp();
+			const signedText = (
+				await form(h, key, code, [["resource", SERVICE_A]])
+			).toString();
+			// Each of these repeats a field the signed text already carries, or adds one.
+			for (const extra of [
+				"resource=" + encodeURIComponent(SERVICE_A),
+				"grant_type=" + grant,
+				"scope=openid",
+				"redirect_uri=https%3A%2F%2Fevil.example%2Fcb",
+			]) {
+				const sent = `${signedText}&${extra}`;
+				expect({
+					extra,
+					ok: (await h.post(sent, h.sign(key, signedText))).ok,
+				}).toEqual({
+					extra,
+					ok: false,
+				});
+			}
+		});
+
 		test("a repeated client_id the signature did not cover is refused", async () => {
 			const { h, key, code } = await signedApp();
 			const signedText = (await form(h, key, code)).toString();
