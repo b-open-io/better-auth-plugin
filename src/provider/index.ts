@@ -16,6 +16,11 @@ import {
 import { parseAuthToken, verifyAuthToken } from "bitcoin-auth";
 import { z } from "zod";
 import { sha256Base64UrlNoPad } from "../utils/webcrypto.js";
+import {
+	type ResolveOAuthClientAuthentication,
+	standardPublicMayProceed,
+	type TokenRequestView,
+} from "./oauth-client-authentication.js";
 
 /**
  * Hash a token using SHA-256, matching oauth-provider's storeTokens: "hashed"
@@ -83,6 +88,12 @@ interface OAuthClient extends BaseOAuthClient {
  * Configuration options for the Sigma Auth provider plugin
  */
 export interface SigmaProviderOptions {
+	/** Opt-in, off by default. Server-owned policy only: omitted or unknown modes
+	 * retain Bitcoin signatures. "standard-public" must come from the server's own
+	 * record of how the client registered, never from request metadata or a missing
+	 * key. Applies only to an enabled client with no secret, key or owner. */
+	resolveOAuthClientAuthentication?: ResolveOAuthClientAuthentication;
+
 	/**
 	 * Optional BAP (Bitcoin Attestation Protocol) ID resolver
 	 * Resolves a Bitcoin pubkey to a BAP ID and registers it
@@ -596,6 +607,15 @@ export const sigmaProvider = (
 							}
 
 							const client = clients[0] as OAuthClient;
+							if (
+								await standardPublicMayProceed(
+									ctx as unknown as TokenRequestView,
+									clients[0],
+									options?.resolveOAuthClientAuthentication,
+								)
+							) {
+								return; // Better Auth still validates PKCE, grant, redirect, scopes and tokens.
+							}
 
 							// Validate client authentication via Bitcoin signature
 							const headers = new Headers(ctx.headers || {});
@@ -716,6 +736,15 @@ export const sigmaProvider = (
 							}
 
 							const client = clients[0] as OAuthClient;
+							if (
+								await standardPublicMayProceed(
+									ctx as unknown as TokenRequestView,
+									clients[0],
+									options?.resolveOAuthClientAuthentication,
+								)
+							) {
+								return; // Better Auth still validates PKCE, grant, redirect, scopes and tokens.
+							}
 
 							// Validate client signature first
 							const headers = new Headers(ctx.headers || {});
