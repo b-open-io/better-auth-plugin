@@ -34,7 +34,15 @@ export interface BAPProfile {
  * - pubkey: Bitcoin public key for this identity
  * - bap: Full BAP identity from sigma.1sat.app/blockchain
  */
-export interface SigmaUserInfo extends Omit<User, "id"> {
+export interface SigmaUserInfo extends Omit<User, "id" | "email"> {
+	/**
+	 * The address Sigma verified. Present only when `email_verified` is true.
+	 * Handlers pass host callbacks (`findUser`, `createUser`, `updateUser`) a copy
+	 * where an unverified address is moved to `unverified_email`.
+	 */
+	email?: string;
+	/** The address as Sigma reported it when it is not verified. Never an identifier. */
+	unverified_email?: string;
 	// OIDC standard claims
 	sub: string; // User ID (maps to User.id)
 	email_verified?: boolean; // OIDC claim; only a strict true makes `email` an identifier

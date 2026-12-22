@@ -9,7 +9,11 @@ type Row = Record<string, unknown>;
 const realFetch = globalThis.fetch;
 const wif = PrivateKey.fromRandom().toWif();
 
-function boot(account?: Record<string, unknown>, users: Row[] = []) {
+function boot(
+	account?: Record<string, unknown>,
+	users: Row[] = [],
+	host: Record<string, unknown> = {},
+) {
 	const db: Record<string, Row[]> = {
 		user: users,
 		account: [],
@@ -29,6 +33,7 @@ function boot(account?: Record<string, unknown>, users: Row[] = []) {
 			accountPrivateKey: wif,
 			clientId: "app.test",
 			issuerUrl: "https://sigma.test",
+			...host,
 		}),
 	};
 }
@@ -124,5 +129,23 @@ describe("createBetterAuthCallbackHandler user resolution", () => {
 		const second = (await (await handler(request())).json()) as Row;
 		expect(second.userId).toBe(first.userId);
 		expect(second.isNewUser).toBe(false);
+	});
+
+	test("host callbacks see no email unless Sigma verified it", async () => {
+		const seen: Row[] = [];
+		const { handler } = boot(undefined, [{ ...victim }], {
+			findUser: async (_a: unknown, u: Row) => {
+				seen.push(u);
+				return null;
+			},
+		});
+		mockSigma({ sub: "s1", email: "v@example.com", email_verified: false });
+		await handler(request());
+		mockSigma({ sub: "s2", email: "v@example.com", email_verified: true });
+		await handler(request());
+		expect(seen[0]?.email).toBeUndefined();
+		expect(seen[0]?.unverified_email).toBe("v@example.com");
+		expect(seen[1]?.email).toBe("v@example.com");
+		expect(seen[1]?.unverified_email).toBeUndefined();
 	});
 });

@@ -30,6 +30,7 @@ import {
 import { signSessionCookieValue } from "../server/session-cookie.js";
 import {
 	addressForNewUser,
+	claimsForHost,
 	resolveSigmaUser,
 	SigmaAccountNotLinkedError,
 } from "../server/user-resolution.js";
@@ -283,11 +284,17 @@ export function createPayloadCallbackHandler(config: PayloadCallbackConfig) {
 			let isNewUser = false;
 
 			if (config.findUser) {
-				const existingUser = await config.findUser(payload, result.user);
+				const existingUser = await config.findUser(
+					payload,
+					claimsForHost(result.user),
+				);
 				if (existingUser) {
 					userId = String(existingUser.id);
 				} else if (config.createUser) {
-					const newUser = await config.createUser(payload, result.user);
+					const newUser = await config.createUser(
+						payload,
+						claimsForHost(result.user),
+					);
 					userId = String(newUser.id);
 					isNewUser = true;
 				} else {
@@ -374,7 +381,10 @@ export function createPayloadCallbackHandler(config: PayloadCallbackConfig) {
 				if (existingUser) {
 					userId = String(existingUser.id);
 				} else if (config.createUser) {
-					const newUser = await config.createUser(payload, result.user);
+					const newUser = await config.createUser(
+						payload,
+						claimsForHost(result.user),
+					);
 					userId = String(newUser.id);
 					isNewUser = true;
 				} else {

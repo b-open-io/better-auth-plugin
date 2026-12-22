@@ -101,3 +101,19 @@ export function addressForNewUser(
 }
 
 export { SIGMA_PROVIDER_ID };
+
+/**
+ * The claims handed to host callbacks. `email` is set only for a verified
+ * address; an unverified one is moved to `unverified_email`, so a callback that
+ * looks a person up by `email` finds nobody instead of the wrong person.
+ */
+export function claimsForHost<C extends SigmaIdentityClaims>(
+	claims: C,
+): Omit<C, "email"> & { email?: string; unverified_email?: string } {
+	const { email, ...rest } = claims;
+	const verified = verifiedEmail(claims);
+	if (verified) return { ...rest, email: verified };
+	return typeof email === "string" && email
+		? { ...rest, unverified_email: email }
+		: { ...rest };
+}

@@ -17,6 +17,7 @@ import {
 import { signSessionCookieValue } from "../server/session-cookie.js";
 import {
 	addressForNewUser,
+	claimsForHost,
 	resolveSigmaUser,
 	SigmaAccountNotLinkedError,
 } from "../server/user-resolution.js";
@@ -475,13 +476,20 @@ export function createBetterAuthCallbackHandler<
 			let isNewUser = false;
 
 			if (config.findUser) {
-				const existingUser = await config.findUser(adapter, result.user);
+				const existingUser = await config.findUser(
+					adapter,
+					claimsForHost(result.user),
+				);
 				if (existingUser) {
 					userId = existingUser.id;
 					// Update user if handler provided
 					if (config.updateUser !== false) {
 						if (config.updateUser) {
-							await config.updateUser(adapter, userId, result.user);
+							await config.updateUser(
+								adapter,
+								userId,
+								claimsForHost(result.user),
+							);
 						} else {
 							// Default update
 							await adapter.update({
@@ -509,7 +517,10 @@ export function createBetterAuthCallbackHandler<
 					}
 
 					if (config.createUser) {
-						const newUser = await config.createUser(adapter, result.user);
+						const newUser = await config.createUser(
+							adapter,
+							claimsForHost(result.user),
+						);
 						userId = newUser.id;
 						isNewUser = true;
 					} else {
@@ -581,7 +592,11 @@ export function createBetterAuthCallbackHandler<
 					// Update user with latest profile data
 					if (config.updateUser !== false) {
 						if (config.updateUser) {
-							await config.updateUser(adapter, userId, result.user);
+							await config.updateUser(
+								adapter,
+								userId,
+								claimsForHost(result.user),
+							);
 						} else {
 							await adapter.update({
 								model: "user",
@@ -608,7 +623,10 @@ export function createBetterAuthCallbackHandler<
 					}
 
 					if (config.createUser) {
-						const newUser = await config.createUser(adapter, result.user);
+						const newUser = await config.createUser(
+							adapter,
+							claimsForHost(result.user),
+						);
 						userId = newUser.id;
 						isNewUser = true;
 					} else {
