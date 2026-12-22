@@ -664,7 +664,9 @@ for (const grant of ["authorization_code", "refresh_token"] as const) {
 			const h = await boot("on");
 			const app = await h.register(method);
 			const secret = app.client_secret as string;
-			const credentials = (id: string) =>
+			const credentials = (
+				id: string,
+			): { headers: Record<string, string>; form: Record<string, string> } =>
 				method === "client_secret_basic"
 					? { headers: h.basic(id, secret), form: {} }
 					: { headers: {}, form: { client_secret: secret } };

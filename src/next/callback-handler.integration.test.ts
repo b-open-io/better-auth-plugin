@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { PrivateKey } from "@bsv/sdk";
 import { betterAuth } from "better-auth";
 import { memoryAdapter } from "better-auth/adapters/memory";
-import type { NextRequest } from "next/server";
 import { createBetterAuthCallbackHandler } from "./index.js";
 
 type Row = Record<string, unknown>;
@@ -58,7 +57,7 @@ const request = () =>
 		json: async () => ({ code: "c" }),
 		headers: new Headers({ "x-forwarded-host": "app.test" }),
 		nextUrl: { origin: "https://app.test" },
-	}) as unknown as NextRequest;
+	}) as never;
 
 const victim: Row = {
 	id: "victim-1",
