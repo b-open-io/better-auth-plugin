@@ -150,10 +150,17 @@ async function permission(
 		DELEGATION_TYPE,
 		async () => revocation,
 	);
-	sigmaAnswers.set(
-		master.serialNumber,
-		options.sigma ?? { revocationOutpoint: revocation, valid: true },
-	);
+	// Sigma's status answer for an active permission, as piece 1 serves it.
+	sigmaAnswers.set(master.serialNumber, {
+		certifier: master.certifier,
+		checkedAt: new Date().toISOString(),
+		expiry: new Date(fields.expiry ?? 0).toISOString(),
+		revocationOutpoint: revocation,
+		serialNumber: master.serialNumber,
+		subject: master.subject,
+		valid: true,
+		...options.sigma,
+	});
 	const signed: AgentPermission = {
 		certifier: master.certifier,
 		fields: master.fields,
@@ -169,8 +176,11 @@ async function permission(
 /** A test's own answer for one request, ahead of the defaults below. */
 let override: ((url: URL) => Response | undefined) | undefined;
 /** What the check sent to Sigma, as Sigma saw it. */
-const sigmaRequests: { method: string; contentType: string; body: string }[] =
-	[];
+const sigmaRequests: {
+	method: string;
+	serialNumber: string | null;
+	cache: string | undefined;
+}[] = [];
 
 function resolveBody(): Record<string, unknown> {
 	return {
@@ -205,19 +215,19 @@ const network = (async (input: string | URL | Request, init?: RequestInit) => {
 	) {
 		return Response.json(resolveBody());
 	}
-	if (url.href === `${SIGMA}/api/brc169/delegations/verify`) {
+	if (
+		`${url.origin}${url.pathname}` === `${SIGMA}/api/brc169/delegations/status`
+	) {
+		const serialNumber = url.searchParams.get("serialNumber");
 		sigmaRequests.push({
-			body: String(init?.body),
-			contentType: new Headers(init?.headers).get("content-type") ?? "",
+			cache: init?.cache,
 			method: init?.method ?? "GET",
+			serialNumber,
 		});
-		const { serialNumber } = JSON.parse(String(init?.body)) as {
-			serialNumber: string;
-		};
-		const answer = sigmaAnswers.get(serialNumber);
+		const answer = sigmaAnswers.get(serialNumber ?? "");
 		return answer
-			? Response.json(answer)
-			: Response.json({ error: "not found" }, { status: 404 });
+			? Response.json(answer, { headers: { "cache-control": "no-store" } })
+			: Response.json({ error: "server_error" }, { status: 500 });
 	}
 	const spentMatch = /\/tx\/([0-9a-f]{64})\/(\d+)\/spent$/.exec(url.pathname);
 	if (url.href.startsWith(WOC) && spentMatch) {
@@ -460,13 +470,16 @@ describe("agent and service, end to end", () => {
 			{},
 		);
 		sigmaAnswers.set(given.permission.serialNumber, {
-			reason: "SWITCHED_OFF",
+			checkedAt: new Date().toISOString(),
+			code: "REVOKED",
+			message: "the owner switched this permission off",
+			serialNumber: given.permission.serialNumber,
 			valid: false,
 		});
 		const calls = reserveCalls.length;
 		expect(
 			(await present(given, { satoshis: 1000, scope: "mint" })).body,
-		).toEqual({ error: "SWITCHED_OFF" });
+		).toEqual({ error: "REVOKED" });
 		expect(
 			(await present(given, { satoshis: 1000, scope: "burn" })).body,
 		).toEqual({ error: "ACTION_OUT_OF_SCOPE" });
@@ -548,21 +561,54 @@ describe("agent and service, end to end", () => {
 		});
 	});
 
-	test("a permission Sigma says is switched off is refused", async () => {
-		const given = await permission({}, { sigma: { valid: false } });
-		expect((await present(given, { scope: "drafts:edit" })).body).toEqual({
-			error: "SWITCHED_OFF",
-		});
-	});
-
-	test("Sigma's reasons keep their codes", async () => {
-		for (const reason of ["REVOKED", "EXPIRED", "REVOCATION_UNKNOWN"]) {
-			const given = await permission({}, { sigma: { reason, valid: false } });
+	test("Sigma's off codes map to the documented refusals", async () => {
+		for (const [code, refusal] of [
+			["REVOKED", "REVOKED"],
+			["AGENT_REMOVED", "REVOKED"],
+			["EXPIRED", "EXPIRED"],
+			["NOT_ACTIVE", "REVOCATION_UNKNOWN"],
+			["UNKNOWN_DELEGATION", "REVOCATION_UNKNOWN"],
+			["SOMETHING_NEW", "REVOCATION_UNKNOWN"],
+		]) {
+			const given = await permission(
+				{},
+				{ sigma: { code, message: "off", valid: false } },
+			);
 			expect((await present(given, { scope: "drafts:edit" })).body).toEqual({
-				error: reason,
+				error: refusal,
 			});
 		}
-	});
+	}, 30_000);
+
+	test("a Sigma answer outside the documented shape refuses", async () => {
+		for (const change of [
+			{ valid: "true" },
+			{ serialNumber: "A".repeat(43) + "=" },
+			{ checkedAt: "2026-12-22 12:00:00" },
+			{ checkedAt: undefined },
+			{ expiry: new Date(Date.now() - 1000).toISOString() },
+			{ certifier: pub(PrivateKey.fromRandom()) },
+			{ subject: pub(PrivateKey.fromRandom()) },
+		]) {
+			const given = await permission({}, { sigma: change });
+			expect((await present(given, { scope: "drafts:edit" })).body).toEqual({
+				error: "REVOCATION_UNKNOWN",
+			});
+		}
+		const given = await permission();
+		override = (url) =>
+			url.pathname === "/api/brc169/delegations/status"
+				? new Response(
+						JSON.stringify(sigmaAnswers.get(given.permission.serialNumber)),
+						{
+							headers: { "content-type": "text/plain" },
+						},
+					)
+				: undefined;
+		expect((await present(given, { scope: "drafts:edit" })).body).toEqual({
+			error: "REVOCATION_UNKNOWN",
+		});
+	}, 30_000);
 
 	test("no answer from Sigma refuses", async () => {
 		const given = await permission();
@@ -635,15 +681,15 @@ describe("agent and service, end to end", () => {
 		expect(verdict).toMatchObject({ code: "SUBJECT_MISMATCH", ok: false });
 	});
 
-	test("Sigma is asked by POST with JSON naming only the serial number", async () => {
+	test("Sigma is asked once, by GET with the serial number, uncached", async () => {
 		const given = await permission();
 		sigmaRequests.length = 0;
 		expect((await present(given, { scope: "drafts:edit" })).status).toBe(200);
 		expect(sigmaRequests).toEqual([
 			{
-				body: JSON.stringify({ serialNumber: given.permission.serialNumber }),
-				contentType: "application/json",
-				method: "POST",
+				cache: "no-store",
+				method: "GET",
+				serialNumber: given.permission.serialNumber,
 			},
 		]);
 	});
@@ -664,7 +710,7 @@ describe("agent and service, end to end", () => {
 				}),
 			).toMatchObject({ code: "REVOCATION_UNKNOWN", ok: false });
 		}
-	});
+	}, 30_000);
 
 	test("a scope that is not a string is refused, even under *", async () => {
 		const given = await permission({ scope: "*" });
@@ -740,7 +786,7 @@ describe("agent and service, end to end", () => {
 		expect((await present(given, { scope: "drafts:edit" })).body).toEqual({
 			error: "ROOT_DELEGATOR_UNRESOLVED",
 		});
-	});
+	}, 30_000);
 
 	test("a revoked or badly signed handle certificate refuses", async () => {
 		const given = await permission();
@@ -909,8 +955,10 @@ describe("the public fetch answers", () => {
 					outgoing.end = () => {
 						const incoming = new EventEmitter() as EventEmitter & {
 							statusCode: number;
+							headers: Record<string, string>;
 						};
 						incoming.statusCode = status;
+						incoming.headers = { "content-type": "application/json" };
 						outgoing.emit("response", incoming);
 						incoming.emit("data", Buffer.from("{}"));
 						incoming.emit("end");
@@ -925,6 +973,7 @@ describe("the public fetch answers", () => {
 				"https://answers.example.com/x",
 			);
 			expect(response.status).toBe(status);
+			expect(response.headers.get("content-type")).toBe("application/json");
 			expect(await response.text()).toBe(status === 200 ? "{}" : "");
 		}
 	});

@@ -169,6 +169,14 @@ function pinned(selected: Address): LookupFunction {
 	};
 }
 
+/** Only the content type crosses over: nothing here reads another header. */
+function contentType(headers: {
+	[name: string]: string | string[] | undefined;
+}): Record<string, string> {
+	const value = headers["content-type"];
+	return typeof value === "string" ? { "content-type": value } : {};
+}
+
 function send(
 	deps: PublicFetchDeps,
 	url: URL,
@@ -223,7 +231,7 @@ function send(
 							status === 204 || status === 205 || status === 304
 								? null
 								: Buffer.concat(chunks),
-							{ status },
+							{ headers: contentType(incoming.headers), status },
 						),
 					);
 				} catch (error) {

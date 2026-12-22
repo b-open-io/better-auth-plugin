@@ -785,7 +785,8 @@ holds; the keyring opens every field with your key; the permission has not
 expired and covers `scope`; when `satoshis` is given, it is within the
 per-action cap (`perActionCap`, or `totalCap` when that is unset) and within
 `totalCap`. Then, all at once, Sigma says the permission is on
-(`POST {sigmaUrl}/api/brc169/delegations/verify`), the owner's `@handle@domain`
+(`GET {sigmaUrl}/api/brc169/delegations/status?serialNumber=...`, never
+cached), the owner's `@handle@domain`
 resolves to the signer (BRC-169 section 5.7), and the certificate's revocation
 output is unspent on WhatsOnChain. A lookup that does not answer is a refusal.
 
@@ -815,8 +816,7 @@ Pass `fetch` only for tests or a local Sigma.
 | `EXPIRY_HEIGHT_UNVERIFIABLE` | The permission ends at a block height, which is not checked. |
 | `ACTION_OUT_OF_SCOPE` | The owner's grant does not cover `scope`. |
 | `CAP_REQUIRED` / `CAP_EXCEEDED` | The action spends and there is no cap, or it is over a cap, or `reserve` did not hold it. |
-| `SWITCHED_OFF` | Sigma says the owner switched the permission off. |
-| `REVOKED` / `REVOCATION_UNKNOWN` | The off switch is spent, or its state could not be read. |
+| `REVOKED` / `REVOCATION_UNKNOWN` | The owner switched the permission off or removed the agent (Sigma says so at once; the on-chain off switch is spent later), or its state could not be read. |
 | `ROOT_DELEGATOR_UNRESOLVED` / `ROOT_CERTIFIER_MISMATCH` | The owner's handle did not resolve, or belongs to another key. |
 
 ### The agent

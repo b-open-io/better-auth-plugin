@@ -51,7 +51,6 @@ export type AgentCheckRefusal =
 	| "ACTION_OUT_OF_SCOPE"
 	| "CAP_REQUIRED"
 	| "CAP_EXCEEDED"
-	| "SWITCHED_OFF"
 	| "REVOKED"
 	| "REVOCATION_UNKNOWN"
 	| "ROOT_DELEGATOR_UNRESOLVED"
@@ -154,15 +153,24 @@ const SCOPE_TOKEN = /^[a-z0-9-]{1,32}(?::[a-z0-9_.-]{1,64})?$/;
 const TXID = /^[0-9a-f]{64}$/;
 const NULL_TXID = "0".repeat(64);
 const WHATSONCHAIN = "https://api.whatsonchain.com/v1/bsv/main";
-/** Sigma's reasons that keep their own code; any other reason is SWITCHED_OFF. */
-const SIGMA_REFUSALS: Record<string, Refusal> = {
+/**
+ * Sigma's `code` for a permission that is off, and the refusal it maps to
+ * (Sigma `docs/AGENT_PROOF.md`, "Asking Sigma"). Any other code is no answer.
+ */
+const SIGMA_OFF: Record<string, Refusal> = {
+	AGENT_REMOVED: refuse("REVOKED", "the owner removed this agent in Sigma"),
 	EXPIRED: refuse("EXPIRED", "Sigma says the permission has expired"),
-	REVOCATION_UNKNOWN: refuse(
+	NOT_ACTIVE: refuse(
 		"REVOCATION_UNKNOWN",
-		"Sigma could not read the permission's off switch",
+		"Sigma says the agent has not accepted this permission",
 	),
-	REVOKED: refuse("REVOKED", "Sigma says the permission is revoked"),
+	REVOKED: refuse("REVOKED", "the owner switched this permission off in Sigma"),
+	UNKNOWN_DELEGATION: refuse(
+		"REVOCATION_UNKNOWN",
+		"Sigma has no record of this permission",
+	),
 };
+const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
 
 function refuse(code: AgentCheckRefusal, message: string): Refusal {
 	return { code, message, ok: false };
@@ -205,7 +213,11 @@ async function getJson(
 	send: typeof fetch,
 	url: URL,
 	init?: RequestInit,
-): Promise<{ status: number; body: Record<string, unknown> | null }> {
+): Promise<{
+	status: number;
+	contentType: string;
+	body: Record<string, unknown> | null;
+}> {
 	const response = await send(url.href, { ...init, redirect: "manual" });
 	const body = (await response.json().catch(() => null)) as unknown;
 	return {
@@ -213,6 +225,10 @@ async function getJson(
 			body && typeof body === "object" && !Array.isArray(body)
 				? (body as Record<string, unknown>)
 				: null,
+		contentType: (response.headers.get("content-type") ?? "")
+			.replace(/;.*$/s, "")
+			.trim()
+			.toLowerCase(),
 		status: response.status,
 	};
 }
@@ -348,41 +364,66 @@ async function resolveHandle(
 	}
 }
 
+function isUtcInstant(value: unknown): value is string {
+	return (
+		typeof value === "string" &&
+		ISO_UTC.test(value) &&
+		Number.isFinite(Date.parse(value))
+	);
+}
+
 /**
- * Sigma's answer for this permission: on, or why not. Anything but a clear
- * 200 `{ valid }` refuses.
+ * Sigma's answer for this permission, from
+ * `GET {sigmaUrl}/api/brc169/delegations/status?serialNumber=...`: on, or why
+ * not. Anything but a 200 JSON answer in the documented shape, about this
+ * certificate, refuses with REVOCATION_UNKNOWN.
  */
 async function sigmaVerdict(
 	send: typeof fetch,
 	sigma: URL,
 	certificate: CertificateWire,
 ): Promise<Refusal | null> {
+	const noAnswer = refuse(
+		"REVOCATION_UNKNOWN",
+		"Sigma did not answer for this permission",
+	);
+	const url = new URL("/api/brc169/delegations/status", sigma);
+	url.searchParams.set("serialNumber", certificate.serialNumber);
 	let answer: Awaited<ReturnType<typeof getJson>>;
 	try {
-		answer = await getJson(
-			send,
-			new URL("/api/brc169/delegations/verify", sigma),
-			{
-				body: JSON.stringify({ serialNumber: certificate.serialNumber }),
-				headers: { "content-type": "application/json" },
-				method: "POST",
-			},
-		);
+		answer = await getJson(send, url, {
+			cache: "no-store",
+			headers: { accept: "application/json" },
+		});
 	} catch {
-		return refuse(
-			"REVOCATION_UNKNOWN",
-			"Sigma did not answer for this permission",
-		);
+		return noAnswer;
 	}
 	const body = answer.body;
-	if (answer.status !== 200 || typeof body?.valid !== "boolean") {
-		return refuse(
-			"REVOCATION_UNKNOWN",
-			"Sigma did not answer for this permission",
-		);
+	if (
+		answer.status !== 200 ||
+		answer.contentType !== "application/json" ||
+		!body ||
+		body.serialNumber !== certificate.serialNumber ||
+		!isUtcInstant(body.checkedAt)
+	) {
+		return noAnswer;
+	}
+	if (body.valid === false) {
+		const code = typeof body.code === "string" ? body.code : "";
+		return Object.hasOwn(SIGMA_OFF, code)
+			? (SIGMA_OFF[code] as Refusal)
+			: noAnswer;
 	}
 	if (
-		body.revocationOutpoint !== undefined &&
+		body.valid !== true ||
+		!isUtcInstant(body.expiry) ||
+		Date.parse(body.expiry) <= Date.parse(body.checkedAt)
+	) {
+		return noAnswer;
+	}
+	if (
+		body.certifier !== certificate.certifier ||
+		body.subject !== certificate.subject ||
 		body.revocationOutpoint !== certificate.revocationOutpoint
 	) {
 		return refuse(
@@ -390,16 +431,7 @@ async function sigmaVerdict(
 			"Sigma's record is for a different permission",
 		);
 	}
-	if (body.valid) return null;
-	const known =
-		typeof body.reason === "string" &&
-		Object.hasOwn(SIGMA_REFUSALS, body.reason)
-			? SIGMA_REFUSALS[body.reason]
-			: undefined;
-	return (
-		known ??
-		refuse("SWITCHED_OFF", "the owner has switched this permission off")
-	);
+	return null;
 }
 
 /** Everything that needs no network, in order. The certificate and its terms, or a refusal. */
