@@ -19,6 +19,19 @@ import { request } from "node:https";
 import { isIP, type LookupFunction } from "node:net";
 
 const TIMEOUT_MS = 5000;
+
+/** What reaches the network; tests replace it. */
+export interface PublicFetchDeps {
+	timeoutMs: number;
+	resolve(hostname: string): Promise<{ address: string; family: number }[]>;
+	request: typeof request;
+}
+
+const nodeDeps: PublicFetchDeps = {
+	request,
+	resolve: (hostname) => lookup(hostname, { all: true, verbatim: true }),
+	timeoutMs: TIMEOUT_MS,
+};
 const MAX_BYTES = 64 * 1024;
 const DOMAIN_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const PRIVATE_SUFFIXES = [".localhost", ".local", ".internal", ".home.arpa"];
@@ -157,14 +170,17 @@ function pinned(selected: Address): LookupFunction {
 }
 
 function send(
+	deps: PublicFetchDeps,
 	url: URL,
 	address: Address,
 	method: string,
 	headers: Record<string, string>,
 	body: string | undefined,
+	signal: AbortSignal,
 ): Promise<Response> {
 	return new Promise((resolve, reject) => {
-		const outgoing = request({
+		const outgoing = deps.request({
+			signal,
 			agent: false,
 			headers: {
 				...headers,
@@ -208,17 +224,16 @@ function send(
 			});
 			incoming.on("error", reject);
 		});
-		outgoing.setTimeout(TIMEOUT_MS, () =>
-			outgoing.destroy(new Error("timed out")),
-		);
 		outgoing.on("error", reject);
 		outgoing.end(body);
 	});
 }
 
 async function guarded(
+	deps: PublicFetchDeps,
 	input: string | URL | Request,
-	init?: RequestInit,
+	init: RequestInit | undefined,
+	signal: AbortSignal,
 ): Promise<Response> {
 	if (input instanceof Request) {
 		throw new Error("pass a URL, not a Request");
@@ -236,11 +251,13 @@ async function guarded(
 	if (init?.body !== undefined && typeof init.body !== "string") {
 		throw new Error("only a string body is sent");
 	}
-	const addresses = await lookup(url.hostname, { all: true, verbatim: true });
+	const addresses = await deps.resolve(url.hostname);
 	const checked = addresses.map((entry) => ({
 		address: entry.address,
 		family: entry.family as 4 | 6,
 	}));
+	// No connection opens once the deadline has passed during the lookup.
+	signal.throwIfAborted();
 	const first = checked[0];
 	if (
 		!first ||
@@ -252,21 +269,36 @@ async function guarded(
 		throw new Error("the name does not resolve to public addresses only");
 	}
 	return await send(
+		deps,
 		url,
 		first,
 		init?.method ?? "GET",
 		Object.fromEntries(new Headers(init?.headers).entries()),
 		init?.body ?? undefined,
+		signal,
 	);
 }
 
+/** A `fetch` for the public internet only, with its own network; see the module comment. */
+export function createPublicFetch(deps: PublicFetchDeps): typeof fetch {
+	return ((input, init) => {
+		// One deadline for DNS, connect and body. When it fires the request is
+		// aborted, so its socket closes rather than running on unobserved.
+		const controller = new AbortController();
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const deadline = new Promise<never>((_, reject) => {
+			timer = setTimeout(() => {
+				const error = new Error("timed out");
+				controller.abort(error);
+				reject(error);
+			}, deps.timeoutMs);
+		});
+		return Promise.race([
+			guarded(deps, input, init, controller.signal),
+			deadline,
+		]).finally(() => clearTimeout(timer));
+	}) as typeof fetch;
+}
+
 /** A `fetch` for the public internet only; see the module comment. */
-export const publicFetch = ((input, init) => {
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	const deadline = new Promise<never>((_, reject) => {
-		timer = setTimeout(() => reject(new Error("timed out")), TIMEOUT_MS);
-	});
-	return Promise.race([guarded(input, init), deadline]).finally(() =>
-		clearTimeout(timer),
-	);
-}) as typeof fetch;
+export const publicFetch = createPublicFetch(nodeDeps);

@@ -3,7 +3,7 @@
 ## Unreleased
 
 ### Added
-- `@sigma-auth/better-auth-plugin/agent`: accept an AI agent acting for its owner at your service. `createAgentCheck({ sigmaUrl, serviceKey, fetch? })` returns `verify(request)`, which checks the BRC-169 delegation certificate an agent presents over BRC-104 (subject, owner's signature, fields opened with the service key, expiry, scope and cap), then asks Sigma whether the permission is on, resolves the owner's handle and reads the revocation output. Fail-closed, no Sigma imports. `presentAgentPermission` and `serviceIdentityKey` are the agent side. Needs `@bsv/sdk` 4.3 or newer.
+- `@sigma-auth/better-auth-plugin/agent`: accept an AI agent acting for its owner at your service. `createAgentCheck({ sigmaUrl, serviceKey, fetch? })` returns `verify(request)`, which checks the BRC-169 delegation certificate an agent presents over BRC-104 (subject, owner's signature, fields opened with the service key, expiry, scope and cap), enforces `totalCap` against the `spent` total the service keeps, then asks Sigma whether the permission is on, resolves the owner's handle and reads the revocation output. Fail-closed, no Sigma imports. `presentAgentPermission` and `serviceIdentityKey` are the agent side. Needs `@bsv/sdk` 4.3 or newer.
 - A service's agent key is its BRC-103 identity key, learned by the agent in the BRC-104 handshake; nothing else is published.
 
 ## 0.0.104

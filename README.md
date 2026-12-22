@@ -753,6 +753,7 @@ const verdict = await agents.verify({
   delegation: req.body.delegation,
   scope: "mint",
   satoshis: 1200, // give it for every action that spends
+  spent: spentSoFar, // what this permission already spent here; needed when it has a totalCap
 });
 if (!verdict.ok) {
   return res.status(403).json({ error: verdict.code, message: verdict.message });
@@ -763,7 +764,11 @@ if (!verdict.ok) {
 `verify` refuses, and never throws, unless every check passes, in this order:
 the request was signed by the certificate's subject; the owner's signature
 holds; the keyring opens every field with your key; the permission has not
-expired and covers `scope`, within its cap when `satoshis` is given; then, all
+expired and covers `scope`; when `satoshis` is given, it is within the
+per-action cap (`perActionCap`, or `totalCap` when that is unset) and, under a
+`totalCap`, `spent + satoshis` stays within it. You keep `spent`: the running
+total per `principalIdentityKey` and `serialNumber`, increased after each action
+you carry out. Then, all
 at once, Sigma says the permission is on (`POST {sigmaUrl}/api/brc169/delegations/verify`),
 the owner's `@handle@domain` resolves to the signer (BRC-169 section 5.7), and
 the certificate's revocation output is unspent on WhatsOnChain. A lookup that
@@ -775,7 +780,7 @@ Pass `fetch` only for tests or a local Sigma.
 
 | Code | Meaning |
 | --- | --- |
-| `INVALID_REQUEST` | No BRC-103 key, a scope that is not one BRC-169 token, or a bad amount. |
+| `INVALID_REQUEST` | No BRC-103 key, a scope that is not one BRC-169 token, a bad amount, or no `spent` under a `totalCap`. |
 | `INVALID_PRESENTATION` | No delegation certificate, or no keyring. |
 | `SUBJECT_MISMATCH` | The key that signed the request is not the certificate's subject. |
 | `BAD_SIGNATURE` | The owner's signature does not verify. |
@@ -784,7 +789,7 @@ Pass `fetch` only for tests or a local Sigma.
 | `EXPIRED` | The permission has expired. |
 | `EXPIRY_HEIGHT_UNVERIFIABLE` | The permission ends at a block height, which is not checked. |
 | `ACTION_OUT_OF_SCOPE` | The owner's grant does not cover `scope`. |
-| `CAP_REQUIRED` / `CAP_EXCEEDED` | The action spends and there is no cap, or it is over the cap. |
+| `CAP_REQUIRED` / `CAP_EXCEEDED` | The action spends and there is no cap, or it is over the per-action cap or would pass the total. |
 | `SWITCHED_OFF` | Sigma says the owner switched the permission off. |
 | `REVOKED` / `REVOCATION_UNKNOWN` | The off switch is spent, or its state could not be read. |
 | `ROOT_DELEGATOR_UNRESOLVED` / `ROOT_CERTIFIER_MISMATCH` | The owner's handle did not resolve, or belongs to another key. |

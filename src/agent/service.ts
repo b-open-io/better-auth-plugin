@@ -89,6 +89,13 @@ export interface AgentCheckRequest {
 	 * value: the permission must then carry a cap (section 9.3) that covers it.
 	 */
 	satoshis?: number;
+	/**
+	 * What this permission has already spent at this service, in satoshis.
+	 * The service keeps that running total per (principalIdentityKey,
+	 * serialNumber) and adds `satoshis` after each action it carries out.
+	 * Required for an action that spends under a permission with a `totalCap`.
+	 */
+	spent?: number;
 }
 
 export type AgentCheckResult =
@@ -103,7 +110,10 @@ export type AgentCheckResult =
 			scope: string;
 			serialNumber: string;
 			expiry: Date;
+			/** Most one action may spend (section 9.3.4: `totalCap` when unset). */
 			perActionCap?: number;
+			/** Most the permission may spend in all; the service tracks the total. */
+			totalCap?: number;
 	  }
 	| { ok: false; code: AgentCheckRefusal; message: string };
 
@@ -375,6 +385,10 @@ async function checkLocally(
 	) {
 		return refuse("INVALID_REQUEST", "satoshis must be a whole number");
 	}
+	const { spent } = request;
+	if (spent !== undefined && !(Number.isSafeInteger(spent) && spent >= 0)) {
+		return refuse("INVALID_REQUEST", "spent must be a whole number");
+	}
 	let certificate: CertificateWire;
 	try {
 		certificate = parseDelegationCertificate(request.delegation);
@@ -431,22 +445,37 @@ async function checkLocally(
 		);
 	}
 	// Section 9.3.4: a missing perActionCap defaults to totalCap.
-	const cap = terms.perActionCap ?? terms.totalCap;
+	const perActionCap = terms.perActionCap ?? terms.totalCap;
+	const { totalCap } = terms;
 	if (satoshis !== undefined) {
-		if (cap === undefined) {
+		if (perActionCap === undefined) {
 			return refuse(
 				"CAP_REQUIRED",
 				"the action spends and the permission sets no cap",
 			);
 		}
-		if (satoshis > cap) {
+		if (satoshis > perActionCap) {
 			return refuse(
 				"CAP_EXCEEDED",
-				`the action spends more than the cap of ${cap}`,
+				`the action spends more than the cap of ${perActionCap}`,
 			);
 		}
+		if (totalCap !== undefined) {
+			if (spent === undefined) {
+				return refuse(
+					"INVALID_REQUEST",
+					"the permission caps its total spend, so pass what it has spent",
+				);
+			}
+			if (spent + satoshis > totalCap) {
+				return refuse(
+					"CAP_EXCEEDED",
+					`the action would take the permission past its total of ${totalCap}`,
+				);
+			}
+		}
 	}
-	return { cap, certificate, terms };
+	return { certificate, perActionCap, terms, totalCap };
 }
 
 /**
@@ -505,7 +534,10 @@ export function createAgentCheck(options: AgentCheckOptions): AgentCheck {
 					principalIdentityKey: certificate.certifier,
 					scope: request.scope,
 					serialNumber: certificate.serialNumber,
-					...(local.cap === undefined ? {} : { perActionCap: local.cap }),
+					...(local.perActionCap === undefined
+						? {}
+						: { perActionCap: local.perActionCap }),
+					...(local.totalCap === undefined ? {} : { totalCap: local.totalCap }),
 				};
 			} catch {
 				return refuse("INVALID_REQUEST", "the check could not run");

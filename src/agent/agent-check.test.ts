@@ -29,7 +29,11 @@ import {
 	presentAgentPermission,
 	serviceIdentityKey,
 } from "./index.js";
-import { isPublicAddress } from "./public-fetch.js";
+import {
+	createPublicFetch,
+	isPublicAddress,
+	type PublicFetchDeps,
+} from "./public-fetch.js";
 
 const DELEGATION_TYPE = "30kchAJIGfLxzCNloCJNLI3AtkgA8UbkxlXU2Cj4PpA=";
 const HANDLE_TYPE = "XgCFdUfxEcI+3xtDjsIuSAjMl5EwzCUjsQc45ds1lC8=";
@@ -212,6 +216,7 @@ beforeAll(async () => {
 		const body = req.body as {
 			scope: string;
 			satoshis?: number;
+			spent?: number;
 			delegation?: unknown;
 		};
 		lastVerdict = await check.verify({
@@ -219,6 +224,7 @@ beforeAll(async () => {
 			identityKey: req.auth?.identityKey ?? "",
 			scope: body.scope,
 			...(body.satoshis === undefined ? {} : { satoshis: body.satoshis }),
+			...(body.spent === undefined ? {} : { spent: body.spent }),
 		});
 		if (lastVerdict.ok) {
 			res.json({ onBehalfOf: lastVerdict.principalIdentityKey });
@@ -294,6 +300,45 @@ describe("agent and service, end to end", () => {
 				(await present(given, { satoshis: 1, scope: "mint" })).body,
 			).toEqual({ error: "CAP_REQUIRED" });
 		}
+	});
+
+	test("a total cap is enforced against what the permission has spent", async () => {
+		const given = await permission(
+			{ perActionCap: "3000", totalCap: "5000" },
+			{},
+		);
+		// Needs the running total, and refuses without it.
+		expect(
+			(await present(given, { satoshis: 1000, scope: "mint" })).body,
+		).toEqual({ error: "INVALID_REQUEST" });
+		expect(
+			(await present(given, { satoshis: 3000, scope: "mint", spent: 1000 }))
+				.status,
+		).toBe(200);
+		expect(lastVerdict).toMatchObject({ perActionCap: 3000, totalCap: 5000 });
+		// Within the per-action cap, but past the total.
+		expect(
+			(await present(given, { satoshis: 3000, scope: "mint", spent: 2001 }))
+				.body,
+		).toEqual({ error: "CAP_EXCEEDED" });
+		// Over the per-action cap even with nothing spent.
+		expect(
+			(await present(given, { satoshis: 3001, scope: "mint", spent: 0 })).body,
+		).toEqual({ error: "CAP_EXCEEDED" });
+	});
+
+	test("a total cap alone also caps one action", async () => {
+		const given = await permission(
+			{ totalCap: "2000" },
+			{ omit: ["perActionCap"] },
+		);
+		expect(
+			(await present(given, { satoshis: 2001, scope: "mint", spent: 0 })).body,
+		).toEqual({ error: "CAP_EXCEEDED" });
+		expect(
+			(await present(given, { satoshis: 2000, scope: "mint", spent: 0 }))
+				.status,
+		).toBe(200);
 	});
 
 	test("a scope the owner did not grant is refused", async () => {
@@ -418,6 +463,51 @@ describe("options", () => {
 				sigmaUrl: `${SIGMA}/api`,
 			}),
 		).toThrow("sigmaUrl");
+	});
+});
+
+describe("the public fetch deadline", () => {
+	test("a lookup that outlasts the deadline never opens a connection", async () => {
+		let requested = 0;
+		const deps: PublicFetchDeps = {
+			request: (() => {
+				requested += 1;
+				throw new Error("must not connect");
+			}) as unknown as PublicFetchDeps["request"],
+			resolve: () =>
+				new Promise((resolve) =>
+					setTimeout(
+						() => resolve([{ address: "93.184.216.34", family: 4 }]),
+						80,
+					),
+				),
+			timeoutMs: 20,
+		};
+		await expect(
+			createPublicFetch(deps)("https://slow.example.com/x"),
+		).rejects.toThrow("timed out");
+		await new Promise((resolve) => setTimeout(resolve, 120));
+		expect(requested).toBe(0);
+	});
+
+	test("a request still open at the deadline is aborted", async () => {
+		let signal: AbortSignal | undefined;
+		const deps: PublicFetchDeps = {
+			request: ((options: { signal?: AbortSignal }) => {
+				signal = options.signal;
+				// A request that never answers.
+				return {
+					end: () => undefined,
+					on: () => undefined,
+				};
+			}) as unknown as PublicFetchDeps["request"],
+			resolve: () => Promise.resolve([{ address: "93.184.216.34", family: 4 }]),
+			timeoutMs: 20,
+		};
+		await expect(
+			createPublicFetch(deps)("https://hangs.example.com/x"),
+		).rejects.toThrow("timed out");
+		expect(signal?.aborted).toBe(true);
 	});
 });
 
