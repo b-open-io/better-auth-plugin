@@ -228,11 +228,8 @@ export async function upsertSigmaAccount(
 			const reparented = existing.userId !== userId;
 			if (reparented) {
 				console.log(
-					"%s Reparenting sigma account %s from user %s to user %s",
+					"%s Reparenting the Sigma account to another user",
 					logPrefix,
-					existing.id,
-					existing.userId,
-					userId,
 				);
 			}
 
@@ -250,7 +247,7 @@ export async function upsertSigmaAccount(
 			}
 
 			if (updated) {
-				console.log("%s Updated account record: %s", logPrefix, existing.id);
+				console.log("%s Updated account record", logPrefix);
 				return { id: existing.id, created: false, reparented };
 			}
 
@@ -259,7 +256,7 @@ export async function upsertSigmaAccount(
 			// to tell the two apart instead of assuming either.
 			const recheck = await findExisting();
 			if (recheck && recheck.id === existing.id) {
-				console.log("%s Updated account record: %s", logPrefix, existing.id);
+				console.log("%s Updated account record", logPrefix);
 				return { id: existing.id, created: false, reparented };
 			}
 			lastConflict = new Error(
@@ -282,7 +279,7 @@ export async function upsertSigmaAccount(
 					updatedAt: now,
 				},
 			});
-			console.log("%s Created account record: %s", logPrefix, created?.id);
+			console.log("%s Created account record", logPrefix);
 			return { id: created.id, created: true, reparented: false };
 		} catch (error) {
 			// Lost the race to a concurrent callback for the same subject. The
@@ -291,9 +288,8 @@ export async function upsertSigmaAccount(
 			// authorization code.
 			if (!isUniqueConstraintViolation(error)) throw error;
 			console.warn(
-				"%s Concurrent create for accountId %s; retrying as an update (attempt %d/%d)",
+				"%s Concurrent create for the Sigma account; retrying as an update (attempt %d/%d)",
 				logPrefix,
-				accountId,
 				attempt,
 				maxAttempts,
 			);

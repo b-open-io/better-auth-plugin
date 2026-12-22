@@ -13,6 +13,8 @@
  *                    GET_WALLET_KEY_RESPONSE, SIGNER_ERROR
  */
 
+import { signerFrameAllow } from "./signer-frame.js";
+
 interface SignatureRequest {
 	requestId: string;
 	requestPath: string;
@@ -122,6 +124,7 @@ export class SigmaIframeSigner {
 		// Create hidden iframe for Sigma signer
 		this.iframe = document.createElement("iframe");
 		this.iframe.src = `${this.sigmaUrl}/signer`;
+		this.iframe.allow = signerFrameAllow(this.sigmaUrl);
 		this.iframe.style.cssText = `
 			position: fixed;
 			inset: 0;

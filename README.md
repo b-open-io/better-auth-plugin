@@ -100,7 +100,19 @@ bun add @better-auth/oauth-provider
 
 # ./payload (Payload CMS integration)
 bun add payload-auth
+
+# ./agent (accept Sigma agents at your service; @bsv/sdk 4.3 or newer)
+bun add @bsv/sdk
 ```
+
+Tested ranges (see the changelog for 0.0.104): `better-auth` and
+`@better-auth/oauth-provider` 1.7.3 through 1.7.31; `@bsv/sdk` 2.5.0 and 4.3.0
+(signatures, addresses and key derivation are byte-identical across them);
+`bsv-bap` 0.1.23 and 0.3.7 (the member key `/client/sync` signs with is the
+same in both; `bsv-bap` 0.3 reports a different `rootAddress`/`bapId` for the
+same path, which this package does not use); `payload-auth` 1.9.4 and 3.x.
+`bitcoin-auth` 0.0.8 declares `@bsv/sdk ^2.0.6` as a peer and works with
+SDK 4.3.0, but a strict npm install may warn until it lists 4.
 
 `@better-auth/oauth-provider` is **not** a dependency of this package — install
 it yourself, at a version matching your `better-auth` (1.7.x). Running your own
@@ -114,7 +126,6 @@ import { oauthProvider } from "@better-auth/oauth-provider";
 import { sigmaProvider } from "@sigma-auth/better-auth-plugin/provider";
 
 betterAuth({
-  account: { identityStrategy: "provider-id" },
   plugins: [sigmaProvider(), oauthProvider({ /* ... */ })],
 });
 ```
@@ -129,10 +140,12 @@ This is the standard setup for an app that authenticates users via Sigma Identit
 # .env.local
 NEXT_PUBLIC_SIGMA_CLIENT_ID=your-app-id
 NEXT_PUBLIC_SIGMA_AUTH_URL=https://auth.sigmaidentity.com
-SIGMA_MEMBER_PRIVATE_KEY=your-wif-private-key   # server-side only
+SIGMA_ACCOUNT_PRIVATE_KEY=your-wif-private-key   # server-side only
 ```
 
-Get your client ID and register your redirect URI at [sigmaidentity.com/developers](https://sigmaidentity.com/developers).
+Sign in at [auth.sigmaidentity.com](https://auth.sigmaidentity.com), open **OAuth Clients**, and register your app with its exact callback address and the public key that matches `SIGMA_ACCOUNT_PRIVATE_KEY`.
+
+The callback helpers in this package always sign with that key. An app with no server to keep a key on can use Sigma without this package: register it as a public client and use any OAuth library with PKCE.
 
 ### 2. Configure the auth client
 
@@ -142,7 +155,8 @@ import { createAuthClient } from "better-auth/client";
 import { sigmaClient } from "@sigma-auth/better-auth-plugin/client";
 
 export const authClient = createAuthClient({
-  baseURL: process.env.NEXT_PUBLIC_SIGMA_AUTH_URL || "https://auth.sigmaidentity.com",
+  // No baseURL: this client talks to your own app. The plugin finds Sigma
+  // through NEXT_PUBLIC_SIGMA_AUTH_URL.
   plugins: [sigmaClient()],
 });
 ```
@@ -173,10 +187,9 @@ function CallbackContent() {
 
   useEffect(() => {
     authClient.sigma.handleCallback(searchParams)
-      .then((result) => {
-        // Store tokens and user data in your state management solution
-        localStorage.setItem("sigma_user", JSON.stringify(result.user));
-        localStorage.setItem("sigma_access_token", result.access_token);
+      .then(() => {
+        // Do not keep tokens in localStorage. For a signed-in session, use
+        // createBetterAuthCallbackHandler in step 3: it sets an HttpOnly cookie.
         router.push("/");
       })
       .catch((err) => {
@@ -264,7 +277,7 @@ const authClient = createAuthClient({
 
 | Mode | When to use | Session management |
 |------|-------------|-------------------|
-| **Mode A — OAuth client** | Your app is separate from the auth server (most apps) | Tokens in localStorage or your state management |
+| **Mode A — OAuth client** | Your app is separate from the auth server (most apps) | Your own server session. Keep tokens on the server |
 | **Mode B — Same-domain** | You run Better Auth on the same domain as your app | Session cookies + `useSession` hook |
 
 ---
@@ -297,7 +310,7 @@ The client stays identical — `sigmaClient()` detects whether the auth server i
 
 ```typescript
 sigmaCallbackPlugin({
-  accountPrivateKey?: string;  // Default: SIGMA_MEMBER_PRIVATE_KEY env
+  accountPrivateKey?: string;  // Default: SIGMA_ACCOUNT_PRIVATE_KEY env
   clientId?: string;           // Default: NEXT_PUBLIC_SIGMA_CLIENT_ID env
   issuerUrl?: string;          // Default: NEXT_PUBLIC_SIGMA_AUTH_URL env
   callbackPath?: string;       // Default: "/auth/sigma/callback"
@@ -390,48 +403,9 @@ const { url, isLocal } = await authClient.sigma.detectServer();
 const signerType = authClient.sigma.getSignerType(); // "local" | "iframe" | null
 ```
 
-### Wallet management
+### Wallets, NFTs and subscription tiers
 
-```typescript
-// Get connected wallets for the current user
-const { wallets } = await authClient.wallet.getConnected();
-
-// Connect an additional wallet
-await authClient.wallet.connect(bapId, authToken, "yours");
-
-// Disconnect a wallet
-await authClient.wallet.disconnect(bapId, walletAddress);
-
-// Set primary wallet (for receiving NFTs)
-await authClient.wallet.setPrimary(bapId, walletAddress);
-```
-
-### NFT ownership
-
-```typescript
-// List all NFTs across connected wallets
-const { wallets, totalNFTs } = await authClient.nft.list();
-
-// Force refresh from blockchain
-const fresh = await authClient.nft.list(true);
-
-// Verify ownership of a collection or specific origin
-const { owns, count } = await authClient.nft.verifyOwnership({
-  collection: "collection-id",
-  minCount: 1,
-});
-```
-
-### Subscriptions
-
-```typescript
-// Get subscription status based on NFT ownership
-const status = await authClient.subscription.getStatus();
-// status: { tier: "free" | "plus" | "pro" | "premium" | "enterprise", isActive, features }
-
-// Check if current tier meets a minimum requirement
-const hasAccess = authClient.subscription.hasTier(status.tier, "pro");
-```
+`authClient.wallet`, `authClient.nft` and `authClient.subscription.getStatus()` call `/wallet/*` and `/subscription/status` under your own app's `/api/auth`. Sigma does not serve those addresses, so these methods work only if your server does. `authClient.subscription.hasTier(current, required)` compares two tiers locally.
 
 ---
 
@@ -440,7 +414,7 @@ const hasAccess = authClient.subscription.hasTier(status.tier, "pro");
 The plugin extends your Better Auth schema. **Do not hand-write these tables** — run the CLI to generate them:
 
 ```bash
-npx @better-auth/cli generate
+npx auth@latest generate
 ```
 
 This produces the complete Drizzle schema with all plugin fields. Run your migration tool (`drizzle-kit push`, etc.) after generating.
@@ -468,7 +442,7 @@ These fields are additive on top of the `oauth-provider` base table. Only needed
 | Column | Type | Description |
 |--------|------|-------------|
 | `ownerBapId` | `string` (optional) | BAP ID of the client owner |
-| `memberPubkey` | `string` (optional) | Public key used to verify `X-Auth-Token` on token exchange |
+| `accountPubkey` | `string` (optional) | Public key used to verify `X-Auth-Token` on token exchange |
 
 ---
 
@@ -512,10 +486,13 @@ export const POST = createBetterAuthCallbackHandler({
     return adapter.create({
       model: "user",
       data: {
+        // `email` is always a string: the verified address, or this person's
+        // placeholder address when `email_verified` is false (the raw value is
+        // then in `unverified_email`). Never store an unverified address as
+        // verified.
         email: sigmaUser.email,
         name: sigmaUser.name,
-        emailVerified: true,
-        bapId: sigmaUser.bap_id,
+        emailVerified: sigmaUser.email_verified,
         role: "subscriber",
         createdAt: new Date(),
         updatedAt: new Date(),
@@ -524,6 +501,39 @@ export const POST = createBetterAuthCallbackHandler({
   },
 });
 ```
+
+### How the callbacks find the person
+
+`sigmaCallbackPlugin`, `createBetterAuthCallbackHandler` and
+`createPayloadCallbackHandler` find the user by the linked Sigma account first
+(`providerId: "sigma"`, `accountId` = Sigma's `sub`). An email is used only when
+Sigma returns `email_verified: true`, and a match by email is linked only when
+Better Auth's own account-linking settings allow it (`accountLinking.enabled`,
+`disableImplicitLinking`, and `requireLocalEmailVerified`, which defaults to
+true). Otherwise the callback answers 403 `ACCOUNT_NOT_LINKED`. An existing
+user's email is never changed, and an address Sigma did not verify is never
+stored as verified: a new person without a verified address gets a synthetic
+`<id>@sigma.local` address with `emailVerified: false`.
+
+Host callbacks (`findUser`, `createUser`, `updateUser`) receive a copy of the
+Sigma claims (`SigmaHostUser`) where `email` is ALWAYS a string and
+`email_verified` says whether it is Sigma's verified address. For a person
+without a verified address `email` is their placeholder address (it matches no
+real user) and a raw unverified address is only in `unverified_email`.
+`email` is never undefined, so `where: { email }` in Prisma, Drizzle or Payload
+can never turn into "no filter" and return the first user in the table. Look
+people up by `sub` (the linked Sigma account) first; use `email` only when
+`email_verified` is true.
+
+A match by address is refused with 403 `ACCOUNT_NOT_LINKED` when that user
+already has a different Sigma account, so two people never share one account.
+If an earlier release (0.0.103 or before) attached an address to the wrong
+person, check those users before upgrading.
+
+The Next.js and Payload callback routes accept only `application/json` posts
+whose `Origin`, when sent, is the app's own origin, so another site cannot sign
+a visitor into its own account. Verified addresses are lower-cased once, for
+lookup and for storing.
 
 ### Error page utility
 
@@ -580,7 +590,7 @@ export const createAuth = (ctx: GenericCtx<DataModel>) =>
 Set environment variables in your Convex deployment:
 
 ```bash
-bunx convex env set SIGMA_MEMBER_PRIVATE_KEY "<your-wif-key>"
+bunx convex env set SIGMA_ACCOUNT_PRIVATE_KEY "<your-wif-key>"
 bunx convex env set NEXT_PUBLIC_SIGMA_CLIENT_ID "your-app-id"
 ```
 
@@ -608,9 +618,10 @@ export const POST = createPayloadCallbackHandler({
     return payload.create({
       collection: "users",
       data: {
-        email: sigmaUser.email || `${sigmaUser.sub}@sigma.identity`,
+        // Always a string: the verified address, or a placeholder.
+        email: sigmaUser.email,
         name: sigmaUser.name,
-        emailVerified: true,
+        emailVerified: sigmaUser.email_verified,
         bapId: sigmaUser.bap_id,
         role: ["subscriber"],
       },
@@ -626,7 +637,7 @@ interface PayloadCallbackConfig {
   configPromise: Promise<unknown>;   // required
   issuerUrl?: string;                // Default: NEXT_PUBLIC_SIGMA_AUTH_URL
   clientId?: string;                 // Default: NEXT_PUBLIC_SIGMA_CLIENT_ID
-  memberPrivateKey?: string;         // Default: SIGMA_MEMBER_PRIVATE_KEY
+  accountPrivateKey?: string;         // Default: SIGMA_ACCOUNT_PRIVATE_KEY
   callbackPath?: string;             // Default: "/auth/sigma/callback"
   usersCollection?: string;          // Default: "users"
   sessionsCollection?: string;       // Default: "sessions"
@@ -706,6 +717,126 @@ Roles are attached to both `session.user.roles` and `user.roles` as a comma-sepa
 
 ---
 
+## Agents at your service (`/agent`)
+
+An AI agent can act for its owner at your service with nobody present. The
+agent keeps its own key. Its authority is the permission its owner's wallet
+signed in Sigma's Add agent: a BRC-169 delegation certificate naming the
+agent's key. The agent calls you over BRC-103 mutual authentication (BRC-104
+over HTTP) with its own key and sends that certificate with a keyring for your
+key. There is no bearer token.
+
+### Which key is yours
+
+Your service's agent key is its **BRC-103 identity key**: the key your BRC-104
+server signs the handshake at `POST /.well-known/auth` with. BRC-103 carries a
+certificate's fields to exactly that key (a verifiable certificate's keyring
+is made for the session peer), so an agent learns it from the handshake and
+nothing else is published. Use a key kept for this, not your OAuth client key.
+
+### The service
+
+Run a BRC-104 server with that key (for Express,
+`@bsv/auth-express-middleware`), and check each agent request inside it:
+
+```ts
+import { createAgentCheck } from "@sigma-auth/better-auth-plugin/agent";
+
+const agents = createAgentCheck({
+  sigmaUrl: "https://auth.sigmaidentity.com",
+  serviceKey: process.env.SERVICE_AGENT_KEY, // 64 hex; the BRC-104 server's key
+  // Needed only if agents spend. Each is one atomic statement on your database.
+  reserve: async ({ principalIdentityKey, serialNumber, satoshis, totalCap }) => {
+    await sql`INSERT INTO agent_spend (principal, serial, spent)
+              VALUES (${principalIdentityKey}, ${serialNumber}, 0)
+              ON CONFLICT DO NOTHING`;
+    const held = await sql`UPDATE agent_spend SET spent = spent + ${satoshis}
+              WHERE principal = ${principalIdentityKey} AND serial = ${serialNumber}
+                AND spent + ${satoshis} <= ${totalCap}`;
+    return held.count === 1;
+  },
+  release: async ({ principalIdentityKey, serialNumber, satoshis }) => {
+    await sql`UPDATE agent_spend SET spent = spent - ${satoshis}
+              WHERE principal = ${principalIdentityKey} AND serial = ${serialNumber}`;
+  },
+});
+
+// Inside the BRC-104 authenticated route:
+const verdict = await agents.verify({
+  identityKey: req.auth.identityKey, // from the BRC-104 layer, never the body
+  delegation: req.body.delegation,
+  scope: "mint",
+  satoshis: 1200, // give it for every action that spends
+});
+if (!verdict.ok) {
+  return res.status(403).json({ error: verdict.code, message: verdict.message });
+}
+try {
+  // Act for verdict.principalIdentityKey (the owner, verdict.delegator), via verdict.agentIdentityKey.
+} catch (error) {
+  await verdict.release?.(); // the action failed: give the reserved amount back
+  throw error;
+}
+```
+
+`verify` refuses, and never throws, unless every check passes, in this order:
+the request was signed by the certificate's subject; the owner's signature
+holds; the keyring opens every field with your key; the permission has not
+expired and covers `scope`; when `satoshis` is given, it is within the
+per-action cap (`perActionCap`, or `totalCap` when that is unset) and within
+`totalCap`. Then, all at once, Sigma says the permission is on
+(`GET {sigmaUrl}/api/brc169/delegations/status?serialNumber=...`, never
+cached), the owner's `@handle@domain`
+resolves to the signer (BRC-169 section 5.7), and the certificate's revocation
+output is unspent on WhatsOnChain. A lookup that does not answer is a refusal.
+
+Last, for an action that spends under a permission with a `totalCap`, `verify`
+calls your `reserve` once. The running total is yours to keep, per
+`principalIdentityKey` and `serialNumber`, and `reserve` must add `satoshis` to
+it in one atomic conditional step, as the `UPDATE ... WHERE spent + amount <=
+totalCap` above does, so that two requests at once cannot both pass a total
+only one fits. `false`, or an error, refuses with `CAP_EXCEEDED`. A passing
+verdict then carries `release()`: call it if the action fails, and it calls
+your `release` with the same amount, once. Give `reserve` and `release`
+together; without them, a spend under a `totalCap` is refused.
+
+Every outbound request reaches public HTTPS addresses only, pinned to the
+address that was checked, without redirects, 5 seconds and 64 KiB at most.
+Pass `fetch` only for tests or a local Sigma.
+
+| Code | Meaning |
+| --- | --- |
+| `INVALID_REQUEST` | No BRC-103 key, a scope that is not one BRC-169 token, a bad amount, or a spend under a `totalCap` with no `reserve`. |
+| `INVALID_PRESENTATION` | No delegation certificate, or no keyring. |
+| `SUBJECT_MISMATCH` | The key that signed the request is not the certificate's subject. |
+| `BAD_SIGNATURE` | The owner's signature does not verify. |
+| `FIELDS_UNREVEALED` | The keyring does not open every field for your key. |
+| `INVALID_FIELDS` | The opened fields do not follow BRC-169. |
+| `EXPIRED` | The permission has expired. |
+| `EXPIRY_HEIGHT_UNVERIFIABLE` | The permission ends at a block height, which is not checked. |
+| `ACTION_OUT_OF_SCOPE` | The owner's grant does not cover `scope`. |
+| `CAP_REQUIRED` / `CAP_EXCEEDED` | The action spends and there is no cap, or it is over a cap, or `reserve` did not hold it. |
+| `REVOKED` / `REVOCATION_UNKNOWN` | The owner switched the permission off or removed the agent (Sigma says so at once; the on-chain off switch is spent later), or its state could not be read. |
+| `ROOT_DELEGATOR_UNRESOLVED` / `ROOT_CERTIFIER_MISMATCH` | The owner's handle did not resolve, or belongs to another key. |
+
+### The agent
+
+```ts
+import { presentAgentPermission } from "@sigma-auth/better-auth-plugin/agent";
+
+const response = await presentAgentPermission({
+  url: "https://service.example/api/mint",
+  agentKey, // the agent's own private key, 64 hex
+  permission, // the certificate the owner signed
+  subjectKeyring, // the field keys that came with it
+  body: { collectionId: "..." },
+});
+```
+
+It learns the service's key from the handshake (`serviceIdentityKey(url, wallet)`
+does only that), builds the keyring for it, sends the request pinned to that
+key, and never pays. `sigma agent present` in `@sigma-auth/cli` does the same.
+
 ## Provider plugin (running your own auth server)
 
 If you are building a Sigma-compatible auth server (like `auth.sigmaidentity.com` itself), use `sigmaProvider` to add Bitcoin signature verification to the OIDC token endpoint and BAP identity support.
@@ -720,7 +851,7 @@ export const auth = betterAuth({
       // Resolve Bitcoin pubkey to BAP identity
       resolveBAPId: async (pool, userId, pubkey, register) => {
         const result = await pool.query(
-          "SELECT bap_id FROM profile WHERE member_pubkey = $1",
+          "SELECT bap_id FROM profile WHERE account_pubkey = $1",
           [pubkey],
         );
         return result.rows[0]?.bap_id ?? null;
@@ -748,11 +879,41 @@ export const auth = betterAuth({
 
 By default the provider writes the `organization` and `member` rows for a BAP identity itself while enrolling a user, during sign-up and sign-in. That default is `true`, so setting nothing keeps the existing behaviour. Set it to `false` when the application creates the organization after its own profile row, e.g. sigma-auth, where `organization.id` carries a foreign key onto a profile the application writes later in the flow — with the option off the plugin performs no organization or member write at all and logs one debug line instead.
 
+### What a signature covers
+
+For the `authorization_code` and `refresh_token` grants the hook verifies the
+`X-Auth-Token` over the exact bytes of the urlencoded form it received, which is
+what Better Auth reads (repeated `resource` values included). A request that
+names two services is therefore signed as `...&resource=a&resource=b`. The text
+rebuilt from the parsed body is still accepted when it carries exactly the same
+field/value pairs as the form, so apps that sign `new URLSearchParams(body)` and
+send the same string need no change. A request whose form carries a field, a
+repeated field or a value that the signature did not cover is refused. Direct
+server calls and JSON bodies have no raw form and use the rebuilt text.
+
+An `Authorization: Basic` header must name the same client as `client_id`.
+
+### `syncProfileToUser`
+
+By default (`true`, unchanged) the selected identity's name and image are copied
+onto the Better Auth `user` row at sign-in and at each code exchange, because the
+id_token's `name` and `picture` come from `user.name` and `user.image`. `user`
+is one row per person, so it shows whichever identity signed in last. A host
+that supplies identity claims itself (userinfo and `customIdTokenClaims` reading
+the grant's `referenceId`) can set `syncProfileToUser: false`; the provider then
+writes nothing to `user` and skips the profile read.
+
 ### `resolveOAuthClientAuthentication` (opt-in, off by default)
 
 Without this option every client of `POST /oauth2/token` (both `authorization_code` and `refresh_token`) must send a valid Bitcoin-signed `X-Auth-Token`. A server that also registers standard public OAuth clients (PKCE, no key) can classify them itself: return `"standard-public"` from `resolveOAuthClientAuthentication(clientId, client)` and the signature check is skipped for that client only; Better Auth still validates PKCE, the grant, redirect URI, scopes and tokens. Any other return value, a throw or a rejection keeps the signature requirement (a throw fails the request). The client must also be enabled, have `tokenEndpointAuthMethod: "none"`, no secret, no `accountPubkey` and no `ownerBapId`, whatever the resolver says. The signature is also kept whenever the request carries any other client authentication or names more than one client: an `Authorization` header of any scheme, `client_secret`, `client_assertion` or `client_assertion_type` (body, query or raw form), a `client_id` in the query or URL, or a repeated or differing `client_id` in the raw form. Better Auth acts as whichever of those it finds first, so only a request that names exactly the one client judged may skip the signature. The resolver receives a frozen copy of the row, is called on every request and must decide from the server's own record of how the client registered, never from request metadata.
 
-The provider plugin intercepts `POST /oauth2/token` to validate the Bitcoin-signed `X-Auth-Token` header — verifying the signature pubkey matches the `memberPubkey` registered for the OAuth client — and to update the user's name and avatar from their selected BAP profile once the token exchange succeeds.
+A second mode, `"better-auth-client"`, is for an app that has a client secret or its own registered key set (a token endpoint method other than `"none"`) but no Bitcoin key: it can never produce a signature, so without this mode it could never get a token. The signature check is skipped and Better Auth checks the client's own credentials. The client must be enabled and have no `accountPubkey` and no `ownerBapId`, whatever the resolver says, so an app with a Bitcoin key or an owner can never have it. The request must name only that client in the body, the raw form, a Basic header (decoded as Better Auth decodes it) and a `client_assertion`'s `iss`/`sub`; otherwise the signature is required.
+
+### `additionalGrantTypes`
+
+The token hook accepts `authorization_code` and `refresh_token` and refuses every other `grant_type`. To leave another official grant to Better Auth, name it on the plugin: `sigmaProvider({ additionalGrantTypes: ["client_credentials"] })`. The client still has to authenticate (a Bitcoin signature, or a mode above), and the grant still has to be enabled in the OAuth provider and on the client.
+
+The provider plugin intercepts `POST /oauth2/token` to validate the Bitcoin-signed `X-Auth-Token` header — verifying the signature pubkey matches the `accountPubkey` registered for the OAuth client — and, unless `syncProfileToUser` is `false`, to update the user's name and avatar from their selected BAP profile once the token exchange succeeds.
 
 ---
 
@@ -769,7 +930,8 @@ interface SigmaUserInfo {
   given_name?: string;
   family_name?: string;
   picture?: string;
-  email?: string;
+  email?: string;           // RAW userinfo: verified or not. Host callbacks get `SigmaHostUser`, where it is always a string
+  email_verified?: boolean; // only a strict true makes `email` an identifier
   pubkey: string;           // Bitcoin public key
   bap_id?: string;          // BAP identity ID
   bap?: BAPProfile;         // Full BAP profile
@@ -848,11 +1010,36 @@ This is a Better Auth configuration requirement.
 
 Register every domain you deploy to — including Vercel preview URLs — as an allowed redirect URI in your Sigma OAuth client settings.
 
-### `SIGMA_MEMBER_PRIVATE_KEY` mismatch
+### `web clients require https redirect URIs on non-loopback hosts`
 
-The WIF key in your environment must correspond to the public key registered as `memberPubkey` on your OAuth client record. If they differ, the signature verification step will reject every token exchange with `invalid_client`.
+A public app or agent registered itself with a localhost callback as a web app: it sent `"application_type": "web"` or left the field out. Register again with `"application_type": "native"`:
 
-To verify: derive the public key from your WIF using `@bsv/sdk`, then compare it to the `memberPubkey` in your database.
+```bash
+curl -X POST https://auth.sigmaidentity.com/api/auth/oauth2/register \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "client_name": "My agent",
+    "application_type": "native",
+    "redirect_uris": ["http://localhost:8787/callback"],
+    "token_endpoint_auth_method": "none",
+    "grant_types": ["authorization_code", "refresh_token"],
+    "response_types": ["code"]
+  }'
+```
+
+Send `application_type` every time: `"native"` when the app runs on the person's own computer, with a localhost or custom-scheme callback; `"web"` when it is hosted, with an `https` callback.
+
+This is for apps that register themselves. An app that uses this package's callback helpers is registered in your Sigma account instead, with its signing key.
+
+### Old refresh token used again
+
+Keep only the newest refresh token. Using an old one again ends all of that person's sign-ins to your app, on every device.
+
+### `SIGMA_ACCOUNT_PRIVATE_KEY` mismatch
+
+The WIF key in your environment must correspond to the public key registered as `accountPubkey` on your OAuth client record. If they differ, the signature verification step will reject every token exchange with `invalid_client`.
+
+To verify: derive the public key from your WIF using `@bsv/sdk`, then compare it to the `accountPubkey` in your database.
 
 ### `Missing id_token in token response`
 
@@ -860,9 +1047,12 @@ Ensure the `openid` scope is included in the authorization request. It is requir
 
 ### `email` is missing from the userinfo response
 
-Per OpenID Connect Core §5.4, scope values map to claim sets: `openid` returns `sub`, `profile` returns name/picture, and **`email` is a separate scope** that returns `email` and `email_verified`. If your client only requests `"openid profile"`, the userinfo response will not include an email — this is standard OIDC behavior, not a Sigma quirk.
+There are two normal reasons:
 
-Since `0.0.87` the plugin default is `"openid profile email"`, so email claims come back automatically. If you're on an older version, pass `scope: "openid profile email"` to `authClient.signIn.sigma()`. The real email is required for Better Auth's automatic account linking — without it, consumer apps that also support magic link or other email-based sign-in will end up with two separate user rows (one keyed by the real email, one keyed by a synthetic `<bap_id>@sigma.local` email).
+- The app did not ask for the `email` scope. The plugin asks for `openid profile email` by default.
+- The person has no confirmed email. Sigma gives an address only after its code is confirmed, so many people have none.
+
+Handle a missing email. Recognize people by `sub`, never by email alone. The callbacks already do this: see [How the callbacks find the person](#how-the-callbacks-find-the-person).
 
 ### Local signer not detected
 

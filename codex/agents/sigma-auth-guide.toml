@@ -292,7 +292,8 @@ export const POST = createPayloadCallbackHandler({
     return payload.create({
       collection: "users",
       data: {
-        email: sigmaUser.email || `${sigmaUser.sub}@sigma.identity`,
+        email: sigmaUser.email, // always a string; a placeholder when not verified
+        emailVerified: sigmaUser.email_verified,
         name: sigmaUser.name || sigmaUser.sub,
         bapId: sigmaUser.bap_id,
         pubkey: sigmaUser.pubkey,

@@ -26,7 +26,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { builtinModules } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import ts from "typescript";
+import ts from "@typescript/typescript6";
 
 const REPO = resolve(import.meta.dir, "..");
 const PKG_NAME = "@sigma-auth/better-auth-plugin";
@@ -219,6 +219,7 @@ const ENTRY_EXTRAS: Record<string, string[]> = {
 	"./next": [],
 	"./payload": [],
 	"./provider": ["@bsv/sdk", "@neondatabase/serverless"],
+	"./agent": ["@bsv/sdk"],
 };
 
 describe("documented install matrix", () => {

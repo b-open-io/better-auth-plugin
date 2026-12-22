@@ -5,7 +5,6 @@ import {
 	APIError,
 	createAuthEndpoint,
 	createAuthMiddleware,
-	sessionMiddleware,
 } from "better-auth/api";
 import { setSessionCookie } from "better-auth/cookies";
 // Import organization from dedicated path for tree-shaking (per Better Auth best practices)
@@ -16,11 +15,18 @@ import {
 import { parseAuthToken, verifyAuthToken } from "bitcoin-auth";
 import { z } from "zod";
 import { sha256Base64UrlNoPad } from "../utils/webcrypto.js";
+import { assertBasicHeaderNamesThisClient } from "./basic-header-client.js";
 import {
+	betterAuthClientMayProceed,
 	type ResolveOAuthClientAuthentication,
 	standardPublicMayProceed,
 	type TokenRequestView,
 } from "./oauth-client-authentication.js";
+import {
+	SIGNED_REQUEST_MAX_AGE_MINUTES,
+	type SignedBodyView,
+	verifySignedRequest,
+} from "./signed-body.js";
 
 /**
  * Hash a token using SHA-256, matching oauth-provider's storeTokens: "hashed"
@@ -88,11 +94,44 @@ interface OAuthClient extends BaseOAuthClient {
  * Configuration options for the Sigma Auth provider plugin
  */
 export interface SigmaProviderOptions {
+	/**
+	 * Copy the selected identity's profile name and image onto the Better Auth
+	 * `user` row at sign-in and at each authorization-code exchange. Default
+	 * `true`, the behaviour of every earlier release, so apps whose id_token
+	 * `name`/`picture` comes from `user.name`/`user.image` keep working.
+	 *
+	 * `user` is one row per person while name and image belong to each identity,
+	 * so the copy makes the row show whichever identity signed in last. A host
+	 * that serves identity claims itself (userinfo and `customIdTokenClaims`
+	 * reading the profile of the grant's `referenceId`) should set `false`: the
+	 * provider then writes nothing to `user` and skips the profile read that copies a name and image onto it (other profile reads, such as the schema check at sign-up, still run).
+	 */
+	syncProfileToUser?: boolean;
+
 	/** Opt-in, off by default. Server-owned policy only: omitted or unknown modes
-	 * retain Bitcoin signatures. "standard-public" must come from the server's own
-	 * record of how the client registered, never from request metadata or a missing
-	 * key. Applies only to an enabled client with no secret, key or owner. */
+	 * retain Bitcoin signatures. A mode must come from the server's own record of
+	 * how the client registered, never from request metadata or a missing key.
+	 *
+	 * - "standard-public": an enabled client with no secret, key or owner; Better
+	 *   Auth authenticates it (PKCE) without a Bitcoin signature.
+	 * - "better-auth-client": an enabled client with no Bitcoin key and no owner
+	 *   that has a client secret or its own registered key set (a token endpoint
+	 *   method other than "none"); Better Auth checks those credentials. A client
+	 *   with a Bitcoin key or an owner can never have this mode.
+	 *
+	 * In both, the request must name only that one client everywhere Better Auth
+	 * reads it from; otherwise the Bitcoin signature is required as before. */
 	resolveOAuthClientAuthentication?: ResolveOAuthClientAuthentication;
+
+	/**
+	 * Official grant types, beyond `authorization_code` and `refresh_token`, to
+	 * leave to Better Auth's own token endpoint. Default none: any other
+	 * `grant_type` is refused. Today only `"client_credentials"` is official. A
+	 * named grant still needs the client's authentication (a Bitcoin signature or
+	 * a mode from `resolveOAuthClientAuthentication`); naming it here also needs
+	 * the grant enabled in the OAuth provider's own `grantTypes` and on the client.
+	 */
+	additionalGrantTypes?: readonly "client_credentials"[];
 
 	/**
 	 * Optional BAP (Bitcoin Attestation Protocol) ID resolver
@@ -117,9 +156,9 @@ export interface SigmaProviderOptions {
 	getPool?: () => Pool;
 
 	/**
-	 * Optional cache implementation for BAP ID caching and OAuth consent state
-	 * Should provide get/set/delete methods for key-value storage
-	 * The set method should accept an optional options object for TTL configuration
+	 * @deprecated Nothing in this plugin reads or writes it any more. It was only
+	 * used by the removed `/sigma/store-consent-bap-id` endpoint. The type stays so
+	 * existing configurations still compile.
 	 */
 	cache?: {
 		get: <T = unknown>(key: string) => Promise<T | null>;
@@ -238,7 +277,7 @@ async function ensureBapOrganization(
 			},
 			forceAllowId: true,
 		});
-		debug.log(`Created organization for BAP ID: ${bapId.substring(0, 20)}...`);
+		debug.log("Created organization for a BAP ID");
 	} catch (error: unknown) {
 		if (
 			error &&
@@ -246,9 +285,7 @@ async function ensureBapOrganization(
 			"code" in error &&
 			error.code === "23505"
 		) {
-			debug.log(
-				`Organization already exists (race): ${bapId.substring(0, 20)}...`,
-			);
+			debug.log("Organization already exists (race)");
 			return;
 		}
 		throw error;
@@ -355,9 +392,9 @@ export const createBapOrganization = (options?: BapOrganizationOptions) => {
 	});
 };
 
+export type { OrganizationOptions };
 // Re-export for convenience
 export { organization };
-export type { OrganizationOptions };
 
 /**
  * Sigma Auth provider plugin for Better Auth
@@ -470,8 +507,9 @@ export const sigmaProvider = (
 							return; // Token exchange failed, skip profile update
 						}
 
-						// Only proceed if we have getPool for profile lookup
-						if (!options?.getPool) {
+						// Only proceed if we have getPool for profile lookup, and the host
+						// has not taken over identity claims (syncProfileToUser: false).
+						if (!options?.getPool || options.syncProfileToUser === false) {
 							return;
 						}
 
@@ -513,9 +551,7 @@ export const sigmaProvider = (
 								return;
 							}
 
-							debug.log(
-								`Found BAP ID in token referenceId: user=${userId.substring(0, 15)}... bap=${referenceId.substring(0, 15)}...`,
-							);
+							debug.log("Found a BAP ID in the token referenceId");
 
 							// Update user record with selected identity's profile data
 							const pool = options.getPool();
@@ -544,7 +580,7 @@ export const sigmaProvider = (
 										: null;
 								if (profile.image && !safeImage) {
 									debug.warn(
-										`Skipping data URI image for user ${userId.substring(0, 15)}... (${profile.image.length} bytes). ` +
+										`Skipping data URI image (${profile.image.length} bytes). ` +
 											"Data URI images are too large for session cookies. Use a URL instead.",
 									);
 								}
@@ -579,315 +615,155 @@ export const sigmaProvider = (
 				{
 					matcher: (ctx) => ctx.path === "/oauth2/token",
 					handler: createAuthMiddleware(async (ctx) => {
-						const body = ctx.body as Record<string, unknown>;
-						const grantType = body.grant_type as string;
-
-						// Handle authorization_code grant type (exchange code for token)
-						if (grantType === "authorization_code") {
-							// Get client_id from request body
-							const clientId = body.client_id as string;
-							if (!clientId) {
-								throw new APIError("BAD_REQUEST", {
-									error: "invalid_request",
-									error_description: "Missing client_id in request body",
-								});
-							}
-
-							// Lookup OAuth client by client_id
-							const clients = await ctx.context.adapter.findMany({
-								model: "oauthClient",
-								where: [{ field: "clientId", value: clientId }],
+						// A token request with no readable body is a client error, not a crash.
+						const body = ctx.body;
+						if (!body || typeof body !== "object" || Array.isArray(body)) {
+							throw new APIError("BAD_REQUEST", {
+								error: "invalid_request",
+								error_description: "Missing request body",
 							});
+						}
+						const fields = body as Record<string, unknown>;
+						const grantType =
+							typeof fields.grant_type === "string"
+								? fields.grant_type
+								: undefined;
 
-							if (clients.length === 0) {
-								throw new APIError("UNAUTHORIZED", {
-									error: "invalid_client",
-									error_description: `OAuth client not registered: ${clientId}`,
-								});
-							}
-
-							const client = clients[0] as OAuthClient;
-							if (
-								await standardPublicMayProceed(
-									ctx as unknown as TokenRequestView,
-									clients[0],
-									options?.resolveOAuthClientAuthentication,
-								)
-							) {
-								return; // Better Auth still validates PKCE, grant, redirect, scopes and tokens.
-							}
-
-							// Validate client authentication via Bitcoin signature
-							const headers = new Headers(ctx.headers || {});
-							const authToken = headers.get("x-auth-token");
-
-							if (!authToken) {
-								throw new APIError("UNAUTHORIZED", {
-									error: "invalid_client",
-									error_description:
-										"Missing X-Auth-Token header for client authentication",
-								});
-							}
-
-							// Parse the auth token to extract pubkey
-							const parsed = parseAuthToken(authToken);
-							if (!parsed?.pubkey) {
-								throw new APIError("UNAUTHORIZED", {
-									error: "invalid_client",
-									error_description:
-										"Invalid Bitcoin auth token format - unable to extract pubkey",
-								});
-							}
-
-							// Verify the pubkey from signature matches the client's registered key
-							const expectedPubkey = client.accountPubkey;
-							if (!expectedPubkey) {
-								throw new APIError("UNAUTHORIZED", {
-									error: "invalid_client",
-									error_description: `Client ${clientId} has no account pubkey configured`,
-								});
-							}
-
-							if (parsed.pubkey !== expectedPubkey) {
-								throw new APIError("UNAUTHORIZED", {
-									error: "invalid_client",
-									error_description:
-										"Signature pubkey does not match registered member key - check SIGMA_ACCOUNT_PRIVATE_KEY matches the public key registered for this OAuth client",
-								});
-							}
-
-							// Get request body for signature verification
-							// OAuth standard: token endpoint uses application/x-www-form-urlencoded
-							// Reconstruct the URL-encoded string that the client signed
-							const bodyParams = new URLSearchParams();
-							for (const [key, value] of Object.entries(body)) {
-								if (value !== undefined && value !== null) {
-									bodyParams.set(key, String(value));
-								}
-							}
-							const bodyString = bodyParams.toString();
-
-							// Verify Bitcoin signature with body
-							// Use full path including /api/auth prefix since that's what the client signs
-							const verifyData = {
-								requestPath: "/api/auth/oauth2/token",
-								timestamp: parsed.timestamp,
-								body: bodyString,
-							};
-
-							const isValid = verifyAuthToken(authToken, verifyData, 5);
-							if (!isValid) {
-								throw new APIError("UNAUTHORIZED", {
-									error: "invalid_client",
-									error_description:
-										"Bitcoin signature verification failed - signature expired or request body was modified",
-								});
-							}
-
-							debug.log(
-								`Client authenticated via Bitcoin signature (clientId: ${clientId})`,
-							);
-
-							// Inject client_id into request body for Better Auth to process
-							const modifiedBody = {
-								...(ctx.body as Record<string, unknown>),
-								client_id: clientId,
-							};
-
-							return {
-								context: {
-									...ctx,
-									body: modifiedBody,
-								},
-							};
+						// Only the two grants Sigma apps use, plus any official grant the
+						// server names. Everything else is refused here.
+						const extraGrants: readonly string[] =
+							options?.additionalGrantTypes ?? [];
+						if (
+							grantType !== "authorization_code" &&
+							grantType !== "refresh_token" &&
+							!(grantType && extraGrants.includes(grantType))
+						) {
+							throw new APIError("BAD_REQUEST", {
+								error: "unsupported_grant_type",
+								error_description: `Unsupported grant_type: ${String(grantType)}`,
+							});
 						}
 
-						// Handle refresh_token grant type
-						if (grantType === "refresh_token") {
-							const refreshToken = body.refresh_token as string;
-
-							if (!refreshToken) {
-								throw new APIError("BAD_REQUEST", {
-									error: "invalid_request",
-									error_description: "Missing refresh_token",
-								});
-							}
-
-							// Get client_id from request body
-							const clientId = body.client_id as string;
-							if (!clientId) {
-								throw new APIError("BAD_REQUEST", {
-									error: "invalid_request",
-									error_description: "Missing client_id in request body",
-								});
-							}
-
-							// Lookup OAuth client by client_id
-							const clients = await ctx.context.adapter.findMany({
-								model: "oauthClient",
-								where: [{ field: "clientId", value: clientId }],
+						if (
+							grantType === "refresh_token" &&
+							typeof fields.refresh_token !== "string"
+						) {
+							throw new APIError("BAD_REQUEST", {
+								error: "invalid_request",
+								error_description: "Missing refresh_token",
 							});
-
-							if (clients.length === 0) {
-								throw new APIError("UNAUTHORIZED", {
-									error: "invalid_client",
-									error_description: `OAuth client not registered: ${clientId}`,
-								});
-							}
-
-							const client = clients[0] as OAuthClient;
-							if (
-								await standardPublicMayProceed(
-									ctx as unknown as TokenRequestView,
-									clients[0],
-									options?.resolveOAuthClientAuthentication,
-								)
-							) {
-								return; // Better Auth still validates PKCE, grant, redirect, scopes and tokens.
-							}
-
-							// Validate client signature first
-							const headers = new Headers(ctx.headers || {});
-							const authToken = headers.get("x-auth-token");
-
-							if (!authToken) {
-								throw new APIError("UNAUTHORIZED", {
-									error: "invalid_client",
-									error_description:
-										"Missing X-Auth-Token header for client authentication",
-								});
-							}
-
-							const parsed = parseAuthToken(authToken);
-							if (!parsed?.pubkey) {
-								throw new APIError("UNAUTHORIZED", {
-									error: "invalid_client",
-									error_description:
-										"Invalid Bitcoin auth token format - unable to extract pubkey",
-								});
-							}
-
-							const expectedPubkey = client.accountPubkey;
-							if (!expectedPubkey) {
-								throw new APIError("UNAUTHORIZED", {
-									error: "invalid_client",
-									error_description: `Client ${clientId} has no account pubkey configured`,
-								});
-							}
-
-							if (parsed.pubkey !== expectedPubkey) {
-								throw new APIError("UNAUTHORIZED", {
-									error: "invalid_client",
-									error_description:
-										"Signature pubkey does not match registered member key - check SIGMA_ACCOUNT_PRIVATE_KEY matches the public key registered for this OAuth client",
-								});
-							}
-
-							// OAuth standard: token endpoint uses application/x-www-form-urlencoded
-							const bodyParams = new URLSearchParams();
-							for (const [key, value] of Object.entries(body)) {
-								if (value !== undefined && value !== null) {
-									bodyParams.set(key, String(value));
-								}
-							}
-							const bodyString = bodyParams.toString();
-
-							const verifyData = {
-								requestPath: "/api/auth/oauth2/token",
-								timestamp: parsed.timestamp,
-								body: bodyString,
-							};
-
-							const isValid = verifyAuthToken(authToken, verifyData, 5);
-							if (!isValid) {
-								throw new APIError("UNAUTHORIZED", {
-									error: "invalid_client",
-									error_description:
-										"Bitcoin signature verification failed - signature expired or request body was modified",
-								});
-							}
-
-							debug.log(
-								`Token refresh: client authenticated via Bitcoin signature (clientId: ${clientId})`,
-							);
-
-							// Inject client_id into request body for Better Auth to process
-							const modifiedBody = {
-								...(ctx.body as Record<string, unknown>),
-								client_id: clientId,
-							};
-
-							return {
-								context: {
-									...ctx,
-									body: modifiedBody,
-								},
-							};
 						}
 
-						// Unknown grant type
-						throw new APIError("BAD_REQUEST", {
-							error: "unsupported_grant_type",
-							error_description: `Unsupported grant_type: ${grantType}`,
+						const clientId = fields.client_id;
+						if (typeof clientId !== "string" || !clientId) {
+							throw new APIError("BAD_REQUEST", {
+								error: "invalid_request",
+								error_description: "Missing client_id in request body",
+							});
+						}
+
+						// Lookup OAuth client by client_id
+						const clients = await ctx.context.adapter.findMany({
+							model: "oauthClient",
+							where: [{ field: "clientId", value: clientId }],
 						});
+
+						if (clients.length === 0) {
+							throw new APIError("UNAUTHORIZED", {
+								error: "invalid_client",
+								error_description: `OAuth client not registered: ${clientId}`,
+							});
+						}
+
+						const client = clients[0] as OAuthClient;
+						assertBasicHeaderNamesThisClient(
+							ctx.headers,
+							ctx.request?.headers,
+							clientId,
+						);
+						const view = ctx as unknown as TokenRequestView;
+						// Better Auth still validates PKCE, grant, redirect, scopes and tokens
+						// (and, for "better-auth-client", the client's own credentials).
+						if (
+							(await standardPublicMayProceed(
+								view,
+								clients[0],
+								options?.resolveOAuthClientAuthentication,
+							)) ||
+							(await betterAuthClientMayProceed(
+								view,
+								clients[0],
+								options?.resolveOAuthClientAuthentication,
+							))
+						) {
+							return;
+						}
+
+						// Validate client authentication via Bitcoin signature
+						const headers = new Headers(ctx.headers || {});
+						const authToken = headers.get("x-auth-token");
+
+						if (!authToken) {
+							throw new APIError("UNAUTHORIZED", {
+								error: "invalid_client",
+								error_description:
+									"Missing X-Auth-Token header for client authentication",
+							});
+						}
+
+						// Parse the auth token to extract pubkey
+						const parsed = parseAuthToken(authToken);
+						if (!parsed?.pubkey) {
+							throw new APIError("UNAUTHORIZED", {
+								error: "invalid_client",
+								error_description:
+									"Invalid Bitcoin auth token format - unable to extract pubkey",
+							});
+						}
+
+						// Verify the pubkey from signature matches the client's registered key
+						const expectedPubkey = client.accountPubkey;
+						if (!expectedPubkey) {
+							throw new APIError("UNAUTHORIZED", {
+								error: "invalid_client",
+								error_description: `Client ${clientId} has no account pubkey configured`,
+							});
+						}
+
+						if (parsed.pubkey !== expectedPubkey) {
+							throw new APIError("UNAUTHORIZED", {
+								error: "invalid_client",
+								error_description:
+									"Signature pubkey does not match registered member key - check SIGMA_ACCOUNT_PRIVATE_KEY matches the public key registered for this OAuth client",
+							});
+						}
+
+						// Verify the Bitcoin signature over exactly what the library will read.
+						const isValid = await verifySignedRequest(
+							authToken,
+							parsed.timestamp,
+							ctx as unknown as SignedBodyView,
+						);
+						if (!isValid) {
+							throw new APIError("UNAUTHORIZED", {
+								error: "invalid_client",
+								error_description:
+									"Bitcoin signature verification failed - signature expired or request body was modified",
+							});
+						}
+
+						debug.log("Client authenticated via Bitcoin signature");
+
+						// Nothing to return: the body already carries this client_id, and
+						// returning a copy of ctx would overwrite changes that earlier hooks
+						// made to the request (for example a corrected resource address).
+						return;
 					}),
 				},
 			],
 		},
 
 		endpoints: {
-			/**
-			 * Store selected BAP ID for OAuth consent
-			 *
-			 * @deprecated Use organization.setActive({ organizationId: bapId }) followed by
-			 * oauth2Continue({ postLogin: true }) instead. The BAP ID is now stored via
-			 * postLogin.consentReferenceId which reads from session.activeOrganizationId.
-			 *
-			 * This endpoint is kept for backwards compatibility during migration.
-			 */
-			storeConsentBapId: createAuthEndpoint(
-				"/sigma/store-consent-bap-id",
-				{
-					method: "POST",
-					body: z.object({
-						consentCode: z.string(),
-						bapId: z.string(),
-					}),
-					use: [sessionMiddleware],
-				},
-				async (ctx) => {
-					// Session is guaranteed to exist due to sessionMiddleware
-					const _session = ctx.context.session;
-
-					// Validate options
-					if (!options?.cache) {
-						throw new APIError("INTERNAL_SERVER_ERROR", {
-							message: "Plugin configuration error: cache not available",
-						});
-					}
-
-					const { consentCode, bapId } = ctx.body;
-
-					try {
-						// Store in KV with 5 minute TTL
-						const kvKey = `consent:${consentCode}:bap_id`;
-						await options.cache.set(kvKey, bapId, { ex: 300 });
-
-						debug.warn(
-							"DEPRECATED: storeConsentBapId endpoint called. " +
-								"Use organization.setActive() + oauth2Continue({ postLogin: true }) instead.",
-						);
-
-						return ctx.json({ success: true });
-					} catch (error) {
-						debug.error("Error storing consent BAP ID selection:", error);
-						throw new APIError("INTERNAL_SERVER_ERROR", {
-							message: "Failed to store identity selection",
-						});
-					}
-				},
-			),
-
 			signInSigma: createAuthEndpoint(
 				"/sign-in/sigma",
 				{
@@ -900,17 +776,7 @@ export const sigmaProvider = (
 				},
 				async (ctx) => {
 					try {
-						// Debug logging for sign-in request
-						const allHeaders: Record<string, string> = {};
-						ctx.headers?.forEach((value, key) => {
-							allHeaders[key] =
-								key.toLowerCase() === "x-auth-token"
-									? `${value.substring(0, 20)}...` // Truncate sensitive token
-									: value;
-						});
 						debug.log("Sign-in request received", {
-							headers: allHeaders,
-							body: ctx.body,
 							hasAuthToken: !!ctx.headers?.get("x-auth-token"),
 						});
 
@@ -936,7 +802,9 @@ export const sigmaProvider = (
 							timestamp: parsed.timestamp,
 						};
 
-						const isValid = verifyAuthToken(authToken, verifyData, 5);
+						const isValid = verifyAuthToken(authToken, verifyData, 5, "utf8", {
+							maxAgeMinutes: SIGNED_REQUEST_MAX_AGE_MINUTES,
+						});
 
 						if (!isValid) {
 							throw new APIError("UNAUTHORIZED", {
@@ -1046,9 +914,7 @@ export const sigmaProvider = (
 							);
 
 							if (bapId) {
-								debug.log(
-									`BAP ID resolved and registered: ${bapId.substring(0, 20)}...`,
-								);
+								debug.log("BAP ID resolved and registered");
 
 								await ensureBapOrganizationOnEnrollment(
 									options?.organizations,
@@ -1070,7 +936,9 @@ export const sigmaProvider = (
 									}>;
 								};
 
-								if (selectedBapId) {
+								if (options?.syncProfileToUser === false) {
+									profileResult = { rows: [] };
+								} else if (selectedBapId) {
 									// Query profile for selected identity
 									// Use pool.query() directly to avoid connect/release pattern
 									profileResult = await pool.query<{
@@ -1108,7 +976,7 @@ export const sigmaProvider = (
 											: null;
 									if (selectedProfile.image && !safeImage) {
 										debug.warn(
-											`Skipping data URI image for user ${user.id.substring(0, 15)}... (${selectedProfile.image.length} bytes). ` +
+											`Skipping data URI image (${selectedProfile.image.length} bytes). ` +
 												"Data URI images are too large for session cookies. Use a URL instead.",
 										);
 									}
@@ -1176,10 +1044,10 @@ export const sigmaProvider = (
 							},
 						});
 					} catch (error) {
-						debug.error("signInSigma unhandled error:", error);
-						if (error instanceof Error) {
-							debug.error("Stack:", error.stack);
-						}
+						debug.error(
+							"signInSigma unhandled error:",
+							error instanceof Error ? error.message : "unknown error",
+						);
 						throw error;
 					}
 				},

@@ -5,13 +5,24 @@
 
 import type { Auth, BetterAuthOptions } from "better-auth";
 
-import { upsertSigmaAccount } from "../server/account-record.js";
+import {
+	SIGMA_PROVIDER_ID,
+	upsertSigmaAccount,
+} from "../server/account-record.js";
 import {
 	exchangeCodeForTokens,
 	type TokenExchangeError,
 	type TokenExchangeResult,
 } from "../server/index.js";
+import { refuseForeignOrigin, refuseNonJson } from "../server/request-guard.js";
 import { signSessionCookieValue } from "../server/session-cookie.js";
+import {
+	addressForNewUser,
+	claimsForHost,
+	resolveSigmaUser,
+	SigmaAccountNotLinkedError,
+} from "../server/user-resolution.js";
+import type { SigmaHostUser } from "../types/index.js";
 import { resolveAccountPrivateKey } from "../utils/env.js";
 
 interface NextRequest {
@@ -52,6 +63,8 @@ export interface CallbackRouteConfig {
 export function createCallbackHandler(config?: CallbackRouteConfig) {
 	return async (request: NextRequest) => {
 		try {
+			const notJson = refuseNonJson(request);
+			if (notJson) return notJson;
 			const body = (await request.json()) as {
 				code?: string;
 				code_verifier?: string;
@@ -114,6 +127,11 @@ export function createCallbackHandler(config?: CallbackRouteConfig) {
 					origin = request.nextUrl.origin;
 				}
 			}
+			const foreignOrigin = refuseForeignOrigin(request, [
+				origin,
+				request.nextUrl.origin,
+			]);
+			if (foreignOrigin) return foreignOrigin;
 			const redirectUri = `${origin}${callbackPath}`;
 
 			console.log("[Sigma OAuth Callback] Exchanging code for tokens:", {
@@ -133,8 +151,6 @@ export function createCallbackHandler(config?: CallbackRouteConfig) {
 
 			console.log("[Sigma OAuth Callback] Success:", {
 				hasBap: !!result.user.bap,
-				name: result.user.name,
-				bapId: result.user.bap_id?.substring(0, 20) || "none",
 			});
 
 			return Response.json({
@@ -233,7 +249,7 @@ type AuthAdapter<O extends BetterAuthOptions = BetterAuthOptions> = Awaited<
 /**
  * Extract user data from token exchange for custom handlers
  */
-type SigmaUser = TokenExchangeResult["user"];
+type SigmaUser = SigmaHostUser;
 
 /**
  * Configuration for the Better Auth callback route handler.
@@ -344,9 +360,10 @@ export interface BetterAuthCallbackResult extends TokenExchangeResult {
  *     return adapter.create({
  *       model: "user",
  *       data: {
+ *         // always a string; the placeholder address when not verified
  *         email: sigmaUser.email,
  *         name: sigmaUser.name,
- *         emailVerified: true,
+ *         emailVerified: sigmaUser.email_verified,
  *         bapId: sigmaUser.bap_id,
  *         role: "subscriber", // Custom field
  *         createdAt: new Date(),
@@ -362,6 +379,8 @@ export function createBetterAuthCallbackHandler<
 >(config: BetterAuthCallbackConfig<O>) {
 	return async (request: NextRequest) => {
 		try {
+			const notJson = refuseNonJson(request);
+			if (notJson) return notJson;
 			const body = (await request.json()) as {
 				code?: string;
 				code_verifier?: string;
@@ -423,6 +442,11 @@ export function createBetterAuthCallbackHandler<
 					origin = request.nextUrl.origin;
 				}
 			}
+			const foreignOrigin = refuseForeignOrigin(request, [
+				origin,
+				request.nextUrl.origin,
+			]);
+			if (foreignOrigin) return foreignOrigin;
 			const redirectUri = `${origin}${callbackPath}`;
 
 			console.log(
@@ -444,9 +468,7 @@ export function createBetterAuthCallbackHandler<
 				(typeof result.user.bap === "object"
 					? result.user.bap?.idKey
 					: undefined);
-			console.log(
-				`[Sigma BA Callback] Token exchange success: name=${result.user.name}, bapId=${bapId?.substring(0, 20) || "none"}`,
-			);
+			console.log("[Sigma BA Callback] Token exchange success");
 
 			// Get Better Auth context
 			const ctx = await config.auth.$context;
@@ -455,8 +477,10 @@ export function createBetterAuthCallbackHandler<
 			// Extract user info from Sigma response
 			const bap = typeof result.user.bap === "object" ? result.user.bap : null;
 			const emailDomain = config.emailDomain || "sigma.local";
-			const email =
-				result.user.email || `${bapId || result.user.sub}@${emailDomain}`;
+			// Only an address Sigma verified is an identifier or is stored; see
+			// addressForNewUser and resolveSigmaUser.
+			const synthetic = `${bapId || result.user.sub}@${emailDomain}`;
+			const created = addressForNewUser(result.user, synthetic);
 			const name = result.user.name || bap?.identity?.alternateName || "User";
 			const image = result.user.picture || bap?.identity?.image;
 
@@ -465,13 +489,20 @@ export function createBetterAuthCallbackHandler<
 			let isNewUser = false;
 
 			if (config.findUser) {
-				const existingUser = await config.findUser(adapter, result.user);
+				const existingUser = await config.findUser(
+					adapter,
+					claimsForHost(result.user, synthetic),
+				);
 				if (existingUser) {
 					userId = existingUser.id;
 					// Update user if handler provided
 					if (config.updateUser !== false) {
 						if (config.updateUser) {
-							await config.updateUser(adapter, userId, result.user);
+							await config.updateUser(
+								adapter,
+								userId,
+								claimsForHost(result.user, synthetic),
+							);
 						} else {
 							// Default update
 							await adapter.update({
@@ -480,7 +511,6 @@ export function createBetterAuthCallbackHandler<
 								update: {
 									name,
 									image,
-									email,
 									updatedAt: new Date(),
 								},
 							});
@@ -500,7 +530,10 @@ export function createBetterAuthCallbackHandler<
 					}
 
 					if (config.createUser) {
-						const newUser = await config.createUser(adapter, result.user);
+						const newUser = await config.createUser(
+							adapter,
+							claimsForHost(result.user, synthetic),
+						);
 						userId = newUser.id;
 						isNewUser = true;
 					} else {
@@ -508,10 +541,10 @@ export function createBetterAuthCallbackHandler<
 						const newUser = await adapter.create<{ id: string }>({
 							model: "user",
 							data: {
-								email,
+								email: created.email,
 								name,
 								image,
-								emailVerified: true,
+								emailVerified: created.emailVerified,
 								createdAt: new Date(),
 								updatedAt: new Date(),
 							},
@@ -521,18 +554,72 @@ export function createBetterAuthCallbackHandler<
 					}
 				}
 			} else {
-				// Default user lookup by email
-				const existingUser = await adapter.findOne<{ id: string }>({
-					model: "user",
-					where: [{ field: "email", value: email }],
-				});
+				// Default user lookup: the linked Sigma account first; an address only
+				// when Sigma verified it and Better Auth's linking rules allow it.
+				let existingUser: { id: string } | null = null;
+				try {
+					existingUser = (
+						await resolveSigmaUser<{ id: string; emailVerified?: boolean }>(
+							{
+								findByAccount: async (accountId) => {
+									const account = await adapter.findOne<{ userId: string }>({
+										model: "account",
+										where: [
+											{ field: "providerId", value: SIGMA_PROVIDER_ID },
+											{ field: "accountId", value: accountId },
+										],
+									});
+									return account
+										? adapter.findOne<{ id: string; emailVerified?: boolean }>({
+												model: "user",
+												where: [{ field: "id", value: account.userId }],
+											})
+										: null;
+								},
+								findByEmail: (address) =>
+									adapter.findOne<{ id: string; emailVerified?: boolean }>({
+										model: "user",
+										where: [{ field: "email", value: address }],
+									}),
+								sigmaAccountOf: async (userId) =>
+									(
+										await adapter.findOne<{ accountId: string }>({
+											model: "account",
+											where: [
+												{ field: "providerId", value: SIGMA_PROVIDER_ID },
+												{ field: "userId", value: userId },
+											],
+										})
+									)?.accountId ?? null,
+								linking: ctx.options.account?.accountLinking,
+							},
+							result.user,
+						)
+					).user;
+				} catch (error) {
+					if (error instanceof SigmaAccountNotLinkedError) {
+						return Response.json(
+							{
+								error: "Account not linked",
+								code: error.code,
+								message: error.message,
+							},
+							{ status: 403 },
+						);
+					}
+					throw error;
+				}
 
 				if (existingUser) {
 					userId = existingUser.id;
 					// Update user with latest profile data
 					if (config.updateUser !== false) {
 						if (config.updateUser) {
-							await config.updateUser(adapter, userId, result.user);
+							await config.updateUser(
+								adapter,
+								userId,
+								claimsForHost(result.user, synthetic),
+							);
 						} else {
 							await adapter.update({
 								model: "user",
@@ -540,7 +627,6 @@ export function createBetterAuthCallbackHandler<
 								update: {
 									name,
 									image,
-									email,
 									updatedAt: new Date(),
 								},
 							});
@@ -560,7 +646,10 @@ export function createBetterAuthCallbackHandler<
 					}
 
 					if (config.createUser) {
-						const newUser = await config.createUser(adapter, result.user);
+						const newUser = await config.createUser(
+							adapter,
+							claimsForHost(result.user, synthetic),
+						);
 						userId = newUser.id;
 						isNewUser = true;
 					} else {
@@ -568,10 +657,10 @@ export function createBetterAuthCallbackHandler<
 						const newUser = await adapter.create<{ id: string }>({
 							model: "user",
 							data: {
-								email,
+								email: created.email,
 								name,
 								image,
-								emailVerified: true,
+								emailVerified: created.emailVerified,
 								createdAt: new Date(),
 								updatedAt: new Date(),
 							},
@@ -584,8 +673,7 @@ export function createBetterAuthCallbackHandler<
 
 			console.log(
 				"[Sigma BA Callback]",
-				isNewUser ? "Created new user:" : "Found existing user:",
-				userId,
+				isNewUser ? "Created new user" : "Found existing user",
 			);
 
 			// Create or update account record for multi-provider support.
@@ -622,10 +710,7 @@ export function createBetterAuthCallbackHandler<
 				);
 			}
 
-			console.log(
-				"[Sigma BA Callback] Session created:",
-				`${session.token.substring(0, 20)}...`,
-			);
+			console.log("[Sigma BA Callback] Session created");
 
 			// Build session cookie
 			const sessionCookieName = ctx.authCookies.sessionToken.name;

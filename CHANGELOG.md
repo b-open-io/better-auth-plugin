@@ -1,5 +1,56 @@
 # Changelog
 
+## 0.0.104
+
+One release for everything below; it includes the unreleased work after 0.0.103.
+
+### Security
+- **`bitcoin-auth` is now `^0.0.9`.** 0.0.9 checks that the signer inside a BRC-77 token's signature is the public key the token names. Before, the provider's token hook and `/sign-in/sigma` relied on 0.0.8, which did not tie the two together. `^0.0.8` does not pick up 0.0.9, so update this package to get it. A malformed token now verifies as false instead of throwing; both call sites already refused on false.
+- The token hook and `/sign-in/sigma` refuse a signed request whose timestamp is more than five minutes from the server's clock, in either direction. Before, a captured `/sign-in/sigma` token could be replayed at any later time. A signer whose clock is more than five minutes off is now refused.
+- **Sign-in no longer attaches to an existing user by an address Sigma has not verified.** The server callback plugin, the Next.js handler and the Payload handler matched a user by email even when Sigma reported `email_verified` as false, then stored the address as verified. They now find the person by the linked Sigma account first, use an email only when `email_verified` is exactly `true`, follow Better Auth's account-linking settings (`enabled`, `disableImplicitLinking`, `requireLocalEmailVerified`), and never mark an unverified address verified. A person without a verified address gets a synthetic address and `emailVerified: false`. If linking is not allowed the callback returns 403 `ACCOUNT_NOT_LINKED`. Update your apps to this release.
+- **Check existing accounts.** If 0.0.103 or earlier attached a Sigma account to the wrong person, that Sigma account still signs in as that person. This release does not repair those users.
+- Updates the BSV SDK past the versions named in PR #8 (Ty Everett).
+- The token hook refuses an `Authorization: Basic` header that names a different client than the body's `client_id`, or that cannot be decoded. The header is read exactly as Better Auth reads it (UTF-8, then one form value), so `+`, `%` and `&` in a client id can no longer make the two disagree. Before, a valid signature for the caller's own app could be paired with another signed app's client secret (PR #11).
+- A signed request is refused when the form carries a field, a repeated field or a value the signature did not cover. Before, a repeated field slipped past the text the signature was checked against.
+
+### Fixed
+- The Payload handler's default way to get Payload imported `getPayloadAuth` from `payload-auth/better-auth`, where payload-auth 1.9.4 and 3.0.0 do not export it. It now imports `payload-auth/better-auth/plugin`. I checked the published types and exports of 1.9.4 and 3.0.0 (`getPayloadAuth`, `betterAuth.$context`); I did not run a Payload instance.
+- The Payload callback now records the Sigma account, so a returning person is found by it. Without it, a person without a verified address would be created again on each sign-in. Existing users get the record on their next sign-in.
+- After a valid signature the hook no longer returns a copy of the request context, which overwrote changes earlier hooks made (a corrected resource address gave signed apps `invalid_target`) (PR #11).
+- A request naming two services now verifies when signed as sent (before it always failed, because the rebuilt text had `a,b`). The rebuilt text is still accepted when it carries the same field/value pairs, so existing signers need no change.
+- A token request with no body (or no readable body) now answers 400 `invalid_request`. Before it was a 500.
+- Logs no longer carry user ids, emails, names, BAP ids, session-token fragments, request headers or request bodies.
+- Documentation and the Claude Code skills named the removed `SIGMA_MEMBER_PRIVATE_KEY` and `memberPubkey`; they now say `SIGMA_ACCOUNT_PRIVATE_KEY` and `accountPubkey`. The README's `createUser` example stored an unverified address as verified.
+
+### Added
+- `@sigma-auth/better-auth-plugin/agent`: accept an AI agent acting for its owner at your service. `createAgentCheck({ sigmaUrl, serviceKey, fetch?, reserve?, release? })` returns `verify(request)`, which checks the BRC-169 delegation certificate an agent presents over BRC-104 (subject, owner's signature, fields opened with the service key, expiry, scope and caps), then asks Sigma whether the permission is on (`GET /api/brc169/delegations/status`, every request), resolves the owner's handle and reads the revocation output. Last, a spend under a `totalCap` is held through the service's atomic `reserve`; a passing verdict carries `release()` for an action that then fails. Fail-closed, no Sigma imports. `presentAgentPermission` and `serviceIdentityKey` are the agent side. Needs `@bsv/sdk` 4.3 or newer.
+- A service's agent key is its BRC-103 identity key, learned by the agent in the BRC-104 handshake; nothing else is published.
+- `resolveOAuthClientAuthentication` may return `"better-auth-client"` for an app that has a client secret or its own registered key set but no Bitcoin key and no owner. Better Auth then checks its credentials and the Bitcoin signature is not required. An app with a Bitcoin key or an owner can never have this mode, and the request must name only that client.
+- `additionalGrantTypes` names official grants (today `"client_credentials"`) to leave to Better Auth. Default none.
+- `syncProfileToUser` (default `true`, unchanged). `false` stops copying the selected identity's name and image onto `user` and skips the profile read (issue #9).
+- `email_verified` on `SigmaUserInfo` and a `SigmaHostUser` type for what host callbacks receive.
+- A match by address is refused (403 `ACCOUNT_NOT_LINKED`) when that user already has a DIFFERENT Sigma account.
+- The Next.js and Payload callback routes accept only `application/json` and refuse an `Origin` that is not the app's own (415 and 403), so another site cannot sign a visitor into its own account.
+- The default `SigmaCWISigner` iframe gets the same `allow` value as the other signer, from one shared function.
+- Peer ranges: `@bsv/sdk ^2.5.0 || ^4.3.0`, `bsv-bap ^0.1.23 || ^0.3.7`, `payload-auth ^1.9.4 || ^3.0.0` (the earlier `^0.6.0` matched no published version).
+
+### Changed
+- Host callbacks (`findUser`, `createUser`, `updateUser`) now receive `SigmaHostUser`: `email` is always a string (the verified address, or the person's placeholder address), `email_verified` is a boolean, and an unverified address Sigma reported is only in `unverified_email`. `email` is never undefined, so a lookup such as Prisma's `where: { email }` can never become "no filter". `exchangeCodeForTokens` and `createCallbackHandler` still return the raw userinfo; `SigmaUserInfo.email` there is optional and unverified until `email_verified` is true. TypeScript code that reads it must now handle `undefined`.
+- A verified address is lower-cased once, for lookup and for storing.
+- Every development dependency is at its latest release: better-auth and @better-auth/oauth-provider 1.7.31, @bsv/sdk 4.3.0, bsv-bap 0.3.7, @neondatabase/serverless 1.2.2, @better-fetch/fetch 1.3.3, zod 4.6.7, biome 2.6.11, typescript 7.1.2, @types/bun 1.5.0, @types/node 26.6.12. Tests that use the TypeScript compiler API use `@typescript/typescript6`, because TypeScript 7 does not expose it.
+
+### Removed
+- `POST /sigma/store-consent-bap-id`. It only wrote a cache key nothing in the plugin or in sigma-auth read, and was deprecated since the identity choice moved to `organization.setActive()`. A caller now gets 404. The `cache` option stays in the type, unused and marked deprecated, so configurations still compile.
+- A stale `src/next/index.ts.rej` file.
+
+### Notes for users
+- The signer iframe now carries `allow="publickey-credentials-get; publickey-credentials-create; storage-access"` for Sigma's origin (no `sandbox`, so Sigma's approval popups still open). Embedding apps with a strict `Permissions-Policy` must not block those for Sigma's origin.
+- A person a Payload app created with 0.0.103 without a verified address (placeholder `<sub>@sigma.identity` address) is found again on the next sign-in under the same linking rules, and gets the account record then.
+- The Payload `getPayloadAuth` object no longer needs `findByID`; when it has one it is used, otherwise `find` by id.
+- Apps that use the callbacks and relied on an unverified Sigma address matching an existing account will now get a new account or a 403. That is the fix.
+- A token request whose form repeats a field that was not signed, whose Basic header names another client, or whose `grant_type` is not `authorization_code`, `refresh_token` or one listed in `additionalGrantTypes` is refused (the last was already so).
+- Not changed, with reasons: the provider still reads the `profile` table with raw queries and fails closed on a missing column (issue #4: moving those reads behind an application-owned resolver needs a sigma-auth endpoint first); `syncProfileToUser` defaults to `true` so apps whose id_token `name` comes from `user.name` keep working.
+
 ## 0.0.103
 
 ### Added

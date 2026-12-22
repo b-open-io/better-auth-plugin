@@ -206,4 +206,4 @@ export interface StatusResponse {
 }
 
 // Re-export bitcoin-auth functions for convenience
-export { verifyAuthToken, parseAuthToken, type AuthToken };
+export { type AuthToken, parseAuthToken, verifyAuthToken };

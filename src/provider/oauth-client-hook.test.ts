@@ -95,9 +95,27 @@ for (const grant of ["authorization_code", "refresh_token"]) {
 				requestPath: "/api/auth/oauth2/token",
 				scheme: "brc77",
 			});
-			expect(await invoke(grant, signedClient, {}, signature)).toHaveProperty(
-				"context",
-			);
+			// Accepted means the hook returns nothing: returning a context would
+			// overwrite what earlier hooks did to the request.
+			expect(await invoke(grant, signedClient, {}, signature)).toBeUndefined();
+		});
+		test("a signature more than five minutes old is refused", async () => {
+			const body = {
+				grant_type: grant,
+				client_id: "fixture",
+				code: "disposable-code",
+				refresh_token: "disposable-refresh",
+			};
+			const signature = getAuthToken({
+				body: new URLSearchParams(body).toString(),
+				privateKeyWif: key.toWif(),
+				requestPath: "/api/auth/oauth2/token",
+				scheme: "brc77",
+				timestamp: new Date(Date.now() - 6 * 60_000).toISOString(),
+			});
+			await expect(
+				invoke(grant, signedClient, {}, signature),
+			).rejects.toMatchObject({ body: { error: "invalid_client" } });
 		});
 	});
 }
