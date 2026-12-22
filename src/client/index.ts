@@ -217,7 +217,8 @@ export interface SigmaSignInOptions {
 	 *
 	 * Default: `"openid profile email"`. The `email` scope is included by
 	 * default so the userinfo response carries the user's real email address,
-	 * which is required for Better Auth's automatic account linking by email.
+	 * which the server callbacks use, only when `email_verified` is true, to
+	 * link an existing user under Better Auth's account-linking rules.
 	 *
 	 * Consumers can override this to request additional scopes (e.g.
 	 * `"openid profile email offline_access"`) or narrower ones.

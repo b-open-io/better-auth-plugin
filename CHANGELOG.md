@@ -5,10 +5,12 @@
 One release for everything below; it includes the unreleased work after 0.0.103.
 
 ### Security
+- **Sign-in no longer attaches to an existing user by an address Sigma has not verified.** The server callback plugin, the Next.js handler and the Payload handler matched a user by email even when Sigma reported `email_verified` as false, then stored the address as verified. They now find the person by the linked Sigma account first, use an email only when `email_verified` is exactly `true`, follow Better Auth's account-linking settings (`enabled`, `disableImplicitLinking`, `requireLocalEmailVerified`), and never mark an unverified address verified. A person without a verified address gets a synthetic address and `emailVerified: false`. If linking is not allowed the callback returns 403 `ACCOUNT_NOT_LINKED`. Update your apps to this release.
 - Upgrade `@bsv/sdk` to the remediated releases for GHSA-5vmp-9hjc-rfwp (PR #8, Ty Everett) and test against both 2.5.0 and 4.3.0.
 - The token hook refuses an `Authorization: Basic` header that names a different client than the body's `client_id`, or that cannot be decoded. Before, a valid signature for the caller's own app could be paired with another signed app's client secret (PR #11).
 
 ### Fixed
+- The Payload callback now records the Sigma account, so a returning person is found by it. Without it, a person without a verified address would be created again on each sign-in. Existing users are unaffected; the record is written on their next sign-in.
 - After a valid signature the hook no longer returns a copy of the request context, which overwrote changes earlier hooks made (a corrected resource address gave signed apps `invalid_target`) (PR #11).
 - The signature is verified over the exact bytes of the urlencoded form the library will read. A request naming two services now verifies when signed as sent (before it always failed, because the rebuilt text had `a,b`). The rebuilt text is still accepted when it carries the same field/value pairs, so existing signers need no change. A request with a repeated field or a value the signature did not cover is now refused; before, a repeated field slipped past the rebuilt text.
 - `CLAUDE.md` named the removed `SIGMA_MEMBER_PRIVATE_KEY`.

@@ -5,13 +5,21 @@
 
 import type { Auth, BetterAuthOptions } from "better-auth";
 
-import { upsertSigmaAccount } from "../server/account-record.js";
+import {
+	SIGMA_PROVIDER_ID,
+	upsertSigmaAccount,
+} from "../server/account-record.js";
 import {
 	exchangeCodeForTokens,
 	type TokenExchangeError,
 	type TokenExchangeResult,
 } from "../server/index.js";
 import { signSessionCookieValue } from "../server/session-cookie.js";
+import {
+	addressForNewUser,
+	resolveSigmaUser,
+	SigmaAccountNotLinkedError,
+} from "../server/user-resolution.js";
 import { resolveAccountPrivateKey } from "../utils/env.js";
 
 interface NextRequest {
@@ -455,8 +463,10 @@ export function createBetterAuthCallbackHandler<
 			// Extract user info from Sigma response
 			const bap = typeof result.user.bap === "object" ? result.user.bap : null;
 			const emailDomain = config.emailDomain || "sigma.local";
-			const email =
-				result.user.email || `${bapId || result.user.sub}@${emailDomain}`;
+			// Only an address Sigma verified is an identifier or is stored; see
+			// addressForNewUser and resolveSigmaUser.
+			const synthetic = `${bapId || result.user.sub}@${emailDomain}`;
+			const created = addressForNewUser(result.user, synthetic);
 			const name = result.user.name || bap?.identity?.alternateName || "User";
 			const image = result.user.picture || bap?.identity?.image;
 
@@ -480,7 +490,6 @@ export function createBetterAuthCallbackHandler<
 								update: {
 									name,
 									image,
-									email,
 									updatedAt: new Date(),
 								},
 							});
@@ -508,10 +517,10 @@ export function createBetterAuthCallbackHandler<
 						const newUser = await adapter.create<{ id: string }>({
 							model: "user",
 							data: {
-								email,
+								email: created.email,
 								name,
 								image,
-								emailVerified: true,
+								emailVerified: created.emailVerified,
 								createdAt: new Date(),
 								updatedAt: new Date(),
 							},
@@ -521,11 +530,51 @@ export function createBetterAuthCallbackHandler<
 					}
 				}
 			} else {
-				// Default user lookup by email
-				const existingUser = await adapter.findOne<{ id: string }>({
-					model: "user",
-					where: [{ field: "email", value: email }],
-				});
+				// Default user lookup: the linked Sigma account first; an address only
+				// when Sigma verified it and Better Auth's linking rules allow it.
+				let existingUser: { id: string } | null = null;
+				try {
+					existingUser = (
+						await resolveSigmaUser<{ id: string; emailVerified?: boolean }>(
+							{
+								findByAccount: async (accountId) => {
+									const account = await adapter.findOne<{ userId: string }>({
+										model: "account",
+										where: [
+											{ field: "providerId", value: SIGMA_PROVIDER_ID },
+											{ field: "accountId", value: accountId },
+										],
+									});
+									return account
+										? adapter.findOne<{ id: string; emailVerified?: boolean }>({
+												model: "user",
+												where: [{ field: "id", value: account.userId }],
+											})
+										: null;
+								},
+								findByEmail: (address) =>
+									adapter.findOne<{ id: string; emailVerified?: boolean }>({
+										model: "user",
+										where: [{ field: "email", value: address.toLowerCase() }],
+									}),
+								linking: ctx.options.account?.accountLinking,
+							},
+							result.user,
+						)
+					).user;
+				} catch (error) {
+					if (error instanceof SigmaAccountNotLinkedError) {
+						return Response.json(
+							{
+								error: "Account not linked",
+								code: error.code,
+								message: error.message,
+							},
+							{ status: 403 },
+						);
+					}
+					throw error;
+				}
 
 				if (existingUser) {
 					userId = existingUser.id;
@@ -540,7 +589,6 @@ export function createBetterAuthCallbackHandler<
 								update: {
 									name,
 									image,
-									email,
 									updatedAt: new Date(),
 								},
 							});
@@ -568,10 +616,10 @@ export function createBetterAuthCallbackHandler<
 						const newUser = await adapter.create<{ id: string }>({
 							model: "user",
 							data: {
-								email,
+								email: created.email,
 								name,
 								image,
-								emailVerified: true,
+								emailVerified: created.emailVerified,
 								createdAt: new Date(),
 								updatedAt: new Date(),
 							},

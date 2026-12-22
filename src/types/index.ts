@@ -37,6 +37,7 @@ export interface BAPProfile {
 export interface SigmaUserInfo extends Omit<User, "id"> {
 	// OIDC standard claims
 	sub: string; // User ID (maps to User.id)
+	email_verified?: boolean; // OIDC claim; only a strict true makes `email` an identifier
 	given_name?: string; // From bap.identity.givenName
 	family_name?: string | null; // From bap.identity.familyName
 	picture?: string | null; // From bap.identity.image

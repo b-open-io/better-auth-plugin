@@ -4,8 +4,13 @@ import { setSessionCookie } from "better-auth/cookies";
 import { z } from "zod";
 import type { BAPProfile } from "../types/index.js";
 import { resolveAccountPrivateKey } from "../utils/env.js";
-import { upsertSigmaAccount } from "./account-record.js";
+import { SIGMA_PROVIDER_ID, upsertSigmaAccount } from "./account-record.js";
 import { exchangeCodeForTokens } from "./index.js";
+import {
+	addressForNewUser,
+	resolveSigmaUser,
+	SigmaAccountNotLinkedError,
+} from "./user-resolution.js";
 
 /**
  * Options for the sigmaCallbackPlugin
@@ -159,27 +164,62 @@ export function sigmaCallbackPlugin(
 						bapId?.substring(0, 20) || "none",
 					);
 
-					const email =
-						result.user.email || `${bapId || result.user.sub}@${emailDomain}`;
+					const synthetic = `${bapId || result.user.sub}@${emailDomain}`;
 					const name =
 						result.user.name || bap?.identity?.alternateName || "User";
 					const image =
 						result.user.picture || bap?.identity?.image || undefined;
 
-					// 5. Find or create user
+					// 5. Find or create user. The linked Sigma account decides first; an
+					// address is used only when Sigma verified it, and only linked when
+					// Better Auth's account-linking rules allow it.
 					const { adapter, internalAdapter } = ctx.context;
 
-					// Try by email first (use findMany + [0] like sigmaProvider does)
-					const existingUsers = await adapter.findMany<User>({
-						model: "user",
-						where: [{ field: "email", value: email }],
-					});
+					let resolved: Awaited<ReturnType<typeof resolveSigmaUser<User>>>;
+					try {
+						resolved = await resolveSigmaUser<User>(
+							{
+								findByAccount: async (accountId) => {
+									const account = await adapter.findOne<{ userId: string }>({
+										model: "account",
+										where: [
+											{ field: "providerId", value: SIGMA_PROVIDER_ID },
+											{ field: "accountId", value: accountId },
+										],
+									});
+									return account
+										? adapter.findOne<User>({
+												model: "user",
+												where: [{ field: "id", value: account.userId }],
+											})
+										: null;
+								},
+								findByEmail: async (address) => {
+									const found = await adapter.findMany<User>({
+										model: "user",
+										where: [{ field: "email", value: address.toLowerCase() }],
+									});
+									return found[0] ?? null;
+								},
+								linking: ctx.context.options.account?.accountLinking,
+							},
+							result.user,
+						);
+					} catch (error) {
+						if (error instanceof SigmaAccountNotLinkedError) {
+							throw new APIError("FORBIDDEN", {
+								code: error.code,
+								message: error.message,
+							});
+						}
+						throw error;
+					}
 
-					let user = existingUsers[0] as User | undefined;
+					let user = resolved.user ?? undefined;
 					let isNewUser = false;
 
 					if (user) {
-						// Update with latest profile data
+						// Update with latest profile data. The email is never changed here.
 						await adapter.update({
 							model: "user",
 							where: [{ field: "id", value: user.id }],
@@ -190,14 +230,16 @@ export function sigmaCallbackPlugin(
 							},
 						});
 					} else {
-						// Create new user
+						// Create new user. Only an address Sigma verified is stored as the
+						// user's email, and only that is marked verified.
+						const created = addressForNewUser(result.user, synthetic);
 						user = (await adapter.create({
 							model: "user",
 							data: {
-								email,
+								email: created.email,
 								name,
 								image,
-								emailVerified: true,
+								emailVerified: created.emailVerified,
 								createdAt: new Date(),
 								updatedAt: new Date(),
 							},
@@ -206,10 +248,8 @@ export function sigmaCallbackPlugin(
 					}
 
 					console.log(
-						"[Sigma Callback Plugin] User %s: id=%s, email=%s",
+						"[Sigma Callback Plugin] User %s",
 						isNewUser ? "created" : "found",
-						user.id,
-						email,
 					);
 
 					// 6. Create/update account record.
