@@ -4,6 +4,7 @@ import { oauthProvider } from "@better-auth/oauth-provider";
 import { PrivateKey } from "@bsv/sdk";
 import { betterAuth } from "better-auth";
 import { memoryAdapter } from "better-auth/adapters/memory";
+import { createAuthMiddleware } from "better-auth/api";
 import { getAuthToken } from "bitcoin-auth";
 import { type SigmaProviderOptions, sigmaProvider } from "./index.js";
 
@@ -21,7 +22,12 @@ const FORM = { "content-type": "application/x-www-form-urlencoded" };
 
 type Row = Record<string, unknown>;
 
-async function boot(option: "on" | "off") {
+interface BootOptions {
+	/** An application-level before hook that runs first (like sigma-auth's), correcting a resource spelling. */
+	rewriteResource?: { from: string; to: string };
+}
+
+async function boot(option: "on" | "off", extra: BootOptions = {}) {
 	const publicIds = new Set<string>();
 	const resolver: SigmaProviderOptions["resolveOAuthClientAuthentication"] =
 		async (clientId) =>
@@ -47,6 +53,23 @@ async function boot(option: "on" | "off") {
 		database: memoryAdapter(db),
 		emailAndPassword: { enabled: true },
 		trustedOrigins: [ORIGIN],
+		...(extra.rewriteResource && {
+			hooks: {
+				before: createAuthMiddleware(async (ctx) => {
+					const body = ctx.body as Record<string, unknown> | undefined;
+					const rewrite = extra.rewriteResource;
+					if (
+						ctx.path === TOKEN &&
+						rewrite &&
+						body?.resource === rewrite.from
+					) {
+						return {
+							context: { body: { ...body, resource: rewrite.to } },
+						} as never;
+					}
+				}),
+			},
+		}),
 		plugins: [
 			oauthProvider({
 				loginPage: "/login",
@@ -55,6 +78,10 @@ async function boot(option: "on" | "off") {
 				allowDynamicClientRegistration: true,
 				allowUnauthenticatedClientRegistration: true,
 				scopes: ["openid", "profile", "offline_access"],
+				...(extra.rewriteResource && {
+					resources: [{ identifier: extra.rewriteResource.to }],
+					enforcePerClientResources: false,
+				}),
 			}),
 			sigmaProvider(
 				option === "on" ? { resolveOAuthClientAuthentication: resolver } : {},
@@ -112,7 +139,10 @@ async function boot(option: "on" | "off") {
 			client_secret?: string;
 		};
 	}
-	async function authorizationCode(clientId: string): Promise<string> {
+	async function authorizationCode(
+		clientId: string,
+		resource?: string,
+	): Promise<string> {
 		const query = new URLSearchParams({
 			client_id: clientId,
 			code_challenge: CHALLENGE,
@@ -121,6 +151,7 @@ async function boot(option: "on" | "off") {
 			response_type: "code",
 			scope: "openid profile offline_access",
 			state: "s",
+			...(resource && { resource }),
 		});
 		const first = await call(`/oauth2/authorize?${query}`, {
 			headers: { ...JSON_ACCEPT, cookie },
@@ -304,7 +335,9 @@ for (const grant of ["authorization_code", "refresh_token"] as const) {
 			const result = await h.post(h.enc(attack), basic);
 			expect(result.ok).toBe(false);
 			expect(result.status).toBeGreaterThanOrEqual(400);
-			expect(result.description ?? "").toMatch(/X-Auth-Token|Missing/i);
+			expect(result.description ?? "").toMatch(
+				/X-Auth-Token|Missing|different client/i,
+			);
 		});
 
 		test("public id in the body with a signed app's client_secret in the form: refused", async () => {
@@ -364,6 +397,100 @@ for (const grant of ["authorization_code", "refresh_token"] as const) {
 				const result = await h.post(h.enc(attack), {});
 				expect(result.ok).toBe(false);
 			}
+		});
+	});
+}
+
+for (const grant of ["authorization_code", "refresh_token"] as const) {
+	describe(`real oauth-provider, ${grant}: the Basic header must name the signed app`, () => {
+		async function setup() {
+			const h = await boot("off");
+			// App S: keyed and owned, and it also holds a client secret.
+			const s = await h.register("client_secret_basic");
+			const sKey = await h.keyExistingApp(s.client_id);
+			const sBasic = h.basic(s.client_id, s.client_secret as string);
+			// The caller's own signed app A.
+			const aKey = await h.keyedApp("attacker-app", "none");
+			async function victimForm() {
+				const code = await h.authorizationCode(s.client_id);
+				const first = h.codeForm(s.client_id, code);
+				if (grant === "authorization_code") return first;
+				const body = h.enc(first);
+				const exchanged = await h.post(body, {
+					...h.sign(sKey, body),
+					...sBasic,
+				});
+				if (!exchanged.refresh)
+					throw new Error(
+						`control failed: ${exchanged.error} ${exchanged.description}`,
+					);
+				return h.refreshForm(s.client_id, exchanged.refresh);
+			}
+			return { h, aKey, sKey, sBasic, victimForm };
+		}
+
+		test("the app's own signature with its own Basic header still works", async () => {
+			const { h, sKey, sBasic, victimForm } = await setup();
+			const form = await victimForm();
+			expect(
+				(await h.post(h.enc(form), { ...h.sign(sKey, h.enc(form)), ...sBasic }))
+					.ok,
+			).toBe(true);
+		});
+
+		test("a valid signature for app A with app S's Basic header and secret is refused", async () => {
+			const { h, aKey, sBasic, victimForm } = await setup();
+			const form = { ...(await victimForm()), client_id: "attacker-app" };
+			const result = await h.post(h.enc(form), {
+				...h.sign(aKey, h.enc(form)),
+				...sBasic,
+			});
+			expect(result.ok).toBe(false);
+			expect(result.description ?? "").toMatch(/different client/);
+		});
+
+		test("a Basic header that cannot be decoded is refused", async () => {
+			const { h, aKey, victimForm } = await setup();
+			const form = { ...(await victimForm()), client_id: "attacker-app" };
+			const result = await h.post(h.enc(form), {
+				...h.sign(aKey, h.enc(form)),
+				authorization: "Basic !!!not-base64",
+			});
+			expect(result.ok).toBe(false);
+		});
+	});
+
+	describe(`real oauth-provider, ${grant}: an earlier hook's corrected resource survives the signature check`, () => {
+		const STORED = "https://svc.example";
+		const SPELLED = "https://svc.example/";
+		test("a signed app naming the service with a trailing slash is served", async () => {
+			const h = await boot("off", {
+				rewriteResource: { from: SPELLED, to: STORED },
+			});
+			const key = await h.keyedApp("signed-n", "none");
+			const code = await h.authorizationCode("signed-n", STORED);
+			const outcome = (r: Awaited<ReturnType<typeof h.post>>) => ({
+				ok: r.ok,
+				error: r.error,
+				description: r.description,
+			});
+			if (grant === "authorization_code") {
+				const form = { ...h.codeForm("signed-n", code), resource: SPELLED };
+				expect(
+					outcome(await h.post(h.enc(form), h.sign(key, h.enc(form)))),
+				).toEqual({ ok: true, error: undefined, description: undefined });
+				return;
+			}
+			const plain = h.codeForm("signed-n", code);
+			const exchanged = await h.post(h.enc(plain), h.sign(key, h.enc(plain)));
+			expect(exchanged.ok).toBe(true);
+			const refresh = {
+				...h.refreshForm("signed-n", exchanged.refresh as string),
+				resource: SPELLED,
+			};
+			expect(
+				outcome(await h.post(h.enc(refresh), h.sign(key, h.enc(refresh)))),
+			).toEqual({ ok: true, error: undefined, description: undefined });
 		});
 	});
 }
