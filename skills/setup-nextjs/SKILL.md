@@ -97,7 +97,7 @@ NEXT_PUBLIC_SIGMA_CLIENT_ID=your-app-name
 NEXT_PUBLIC_SIGMA_AUTH_URL=https://auth.sigmaidentity.com
 
 # Private variables (server-only)
-SIGMA_MEMBER_PRIVATE_KEY=your-member-wif-key
+SIGMA_ACCOUNT_PRIVATE_KEY=your-member-wif-key
 
 # Optional (needed behind proxies for correct redirect_uri)
 NEXT_PUBLIC_APP_URL=http://localhost:3000
@@ -168,7 +168,7 @@ If you're using **Convex**, follow `setup-convex` for the exact wiring.
 ```bash
 NEXT_PUBLIC_SIGMA_CLIENT_ID=your-app-name
 NEXT_PUBLIC_SIGMA_AUTH_URL=https://auth.sigmaidentity.com
-SIGMA_MEMBER_PRIVATE_KEY=your-member-wif-key
+SIGMA_ACCOUNT_PRIVATE_KEY=your-member-wif-key
 ```
 
 #### 2. Server Configuration (`lib/auth.ts`)
@@ -184,7 +184,7 @@ export const auth = betterAuth({
     sigmaCallbackPlugin({
       // Optional overrides (defaults to env vars)
       // clientId: process.env.NEXT_PUBLIC_SIGMA_CLIENT_ID,
-      // memberPrivateKey: process.env.SIGMA_MEMBER_PRIVATE_KEY,
+      // accountPrivateKey: process.env.SIGMA_ACCOUNT_PRIVATE_KEY,
     })
   ],
   // ... other config (database, etc.)
@@ -267,7 +267,7 @@ bun run scripts/validate-env.ts
 Required variables:
 - `NEXT_PUBLIC_SIGMA_CLIENT_ID` - Your app's client ID registered with Sigma
 - `NEXT_PUBLIC_SIGMA_AUTH_URL` - The Sigma auth server URL (e.g. `https://auth.sigmaidentity.com`)
-- `SIGMA_MEMBER_PRIVATE_KEY` - Server-only WIF key for signing token exchange requests
+- `SIGMA_ACCOUNT_PRIVATE_KEY` - Server-only WIF key for signing token exchange requests
 
 ### Callback URL Mismatch
 
@@ -321,7 +321,7 @@ export const authClient = createAuthClient({
 - [ ] Remove `app/api/auth/[...all]/route.ts` (if it was for Mode B)
 - [ ] Remove server-side `betterAuth()` config and `sigmaCallbackPlugin` (not needed in Mode A)
 - [ ] Update sign-out to clear local state only (no server session to invalidate in Mode A)
-- [ ] Verify `NEXT_PUBLIC_SIGMA_CLIENT_ID` and `SIGMA_MEMBER_PRIVATE_KEY` env vars are set
+- [ ] Verify `NEXT_PUBLIC_SIGMA_CLIENT_ID` and `SIGMA_ACCOUNT_PRIVATE_KEY` env vars are set
 
 ### Plugin Version Pinning
 
@@ -350,7 +350,7 @@ cat node_modules/@sigma-auth/better-auth-plugin/package.json | grep version
 
 ## Security Considerations
 
-- **Environment Variables**: Never expose `SIGMA_MEMBER_PRIVATE_KEY` to the client. It is required only on the server for signing token exchange requests.
+- **Environment Variables**: Never expose `SIGMA_ACCOUNT_PRIVATE_KEY` to the client. It is required only on the server for signing token exchange requests.
 - **Token Storage**: In Mode A, store tokens securely (avoid `localStorage` for refresh tokens in production).
 - **Same-Domain Sessions**: `useSession` only works when your auth server is on the same domain (Mode B).
 - **Refresh tokens**: Keep only the newest. Using an old one again ends all of that person's sign-ins to your app, on every device.

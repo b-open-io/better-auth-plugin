@@ -137,7 +137,7 @@ bun add @sigma-auth/better-auth-plugin
 ```bash
 # Required
 NEXT_PUBLIC_SIGMA_CLIENT_ID=your-app
-SIGMA_MEMBER_PRIVATE_KEY=your-member-wif  # Server-side only
+SIGMA_ACCOUNT_PRIVATE_KEY=your-member-wif  # Server-side only
 
 # Optional (defaults to production)
 NEXT_PUBLIC_SIGMA_AUTH_URL=https://auth.sigmaidentity.com
@@ -252,7 +252,7 @@ Returns `OAuthCallbackResult`:
 ```
 
 **authClient.sigma.sign(path, body?, type?)**
-Signs API requests using iframe signer. Keys never leave Sigma's domain.
+Signs API requests using iframe signer. Keys never leave Sigma's domain. Sigma signs its own paths only for its own pages, so it refuses paths such as `/api/auth`, `/api/user`, `/api/wallet` or `/api/agents`, even on your own site. Use another path for your API. The full list: https://sigmaidentity.com/docs/guides/signing#paths-you-cant-sign
 
 **authClient.sigma.signAIP(hexArray)**
 Signs OP_RETURN data with AIP for Bitcoin transactions.
@@ -534,7 +534,7 @@ seq 1 50 | xargs -I{} -n1 -P10 curl -s -o /dev/null -w '%{http_code}\n' \
 ### "Platform Not Registered"
 Your `NEXT_PUBLIC_SIGMA_CLIENT_ID` is not registered. Register the app with its callback addresses and public key under **OAuth Clients** in your Sigma account: https://sigmaidentity.com/docs/guides/oauth-clients
 
-### "Missing SIGMA_MEMBER_PRIVATE_KEY"
+### "Missing SIGMA_ACCOUNT_PRIVATE_KEY"
 Server-side token exchange requires member private key in WIF format.
 
 ### "Invalid state parameter"

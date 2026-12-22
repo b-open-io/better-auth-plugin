@@ -32,7 +32,7 @@ Create `.env.local`:
 
 ```bash
 NEXT_PUBLIC_SIGMA_CLIENT_ID=your-app-name
-SIGMA_MEMBER_PRIVATE_KEY=your-member-wif-key
+SIGMA_ACCOUNT_PRIVATE_KEY=your-member-wif-key
 NEXT_PUBLIC_SIGMA_AUTH_URL=https://auth.sigmaidentity.com
 ```
 

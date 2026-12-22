@@ -10,7 +10,7 @@ interface EnvReport {
 	status: "valid" | "missing" | "invalid";
 	variables: {
 		NEXT_PUBLIC_SIGMA_CLIENT_ID: EnvVarStatus;
-		SIGMA_MEMBER_PRIVATE_KEY: EnvVarStatus;
+		SIGMA_ACCOUNT_PRIVATE_KEY: EnvVarStatus;
 		NEXT_PUBLIC_SIGMA_AUTH_URL: EnvVarStatus;
 	};
 	errors: string[];
@@ -129,17 +129,17 @@ async function validateEnv(projectDir: string, envFile?: string): Promise<EnvRep
 		errors.push("NEXT_PUBLIC_SIGMA_CLIENT_ID is empty");
 	}
 
-	// Validate SIGMA_MEMBER_PRIVATE_KEY
-	const privateKey = env.SIGMA_MEMBER_PRIVATE_KEY;
+	// Validate SIGMA_ACCOUNT_PRIVATE_KEY
+	const privateKey = env.SIGMA_ACCOUNT_PRIVATE_KEY;
 	const privateKeyStatus: EnvVarStatus = {
 		present: Boolean(privateKey),
 		valid: Boolean(privateKey && isValidWIF(privateKey)),
 	};
 	if (!privateKeyStatus.present) {
-		errors.push("SIGMA_MEMBER_PRIVATE_KEY is not set");
+		errors.push("SIGMA_ACCOUNT_PRIVATE_KEY is not set");
 	} else if (!privateKeyStatus.valid) {
 		privateKeyStatus.error = "Invalid WIF format";
-		errors.push("SIGMA_MEMBER_PRIVATE_KEY is not a valid WIF (Wallet Import Format)");
+		errors.push("SIGMA_ACCOUNT_PRIVATE_KEY is not a valid WIF (Wallet Import Format)");
 	}
 
 	// Validate NEXT_PUBLIC_SIGMA_AUTH_URL
@@ -167,7 +167,7 @@ async function validateEnv(projectDir: string, envFile?: string): Promise<EnvRep
 		status,
 		variables: {
 			NEXT_PUBLIC_SIGMA_CLIENT_ID: clientIdStatus,
-			SIGMA_MEMBER_PRIVATE_KEY: privateKeyStatus,
+			SIGMA_ACCOUNT_PRIVATE_KEY: privateKeyStatus,
 			NEXT_PUBLIC_SIGMA_AUTH_URL: authUrlStatus,
 		},
 		errors,

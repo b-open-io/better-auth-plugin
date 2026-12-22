@@ -7,9 +7,9 @@
       "source_name": "sigma-auth-guide",
       "source_path": "agents/sigma-auth-guide.md",
       "source_version": "1.1.0",
-      "source_hash": "sha256:c5903ae66591aec31977270feb8878ab75dc647cf2dfd2f4a613c970a4550e1e",
+      "source_hash": "sha256:cd6de01cc25a785d1fc94efab1253e450c2e8a53396969fc0999712e3e528f07",
       "generated_file": "sigma-auth-guide.toml",
-      "generated_hash": "sha256:38d77475509c29a939f01795080c671f441f7c5d4c6232b12400bdca33eca9dc",
+      "generated_hash": "sha256:530e65d3e7311b5080393b86569f795cdad26c93cc4166d717dfef1d8b445bed",
       "agent_name": "sigma_auth_guide",
       "default_install": true
     }
