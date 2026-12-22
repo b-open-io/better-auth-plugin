@@ -142,8 +142,6 @@ export function createCallbackHandler(config?: CallbackRouteConfig) {
 
 			console.log("[Sigma OAuth Callback] Success:", {
 				hasBap: !!result.user.bap,
-				name: result.user.name,
-				bapId: result.user.bap_id?.substring(0, 20) || "none",
 			});
 
 			return Response.json({
@@ -453,9 +451,7 @@ export function createBetterAuthCallbackHandler<
 				(typeof result.user.bap === "object"
 					? result.user.bap?.idKey
 					: undefined);
-			console.log(
-				`[Sigma BA Callback] Token exchange success: name=${result.user.name}, bapId=${bapId?.substring(0, 20) || "none"}`,
-			);
+			console.log("[Sigma BA Callback] Token exchange success");
 
 			// Get Better Auth context
 			const ctx = await config.auth.$context;
@@ -650,8 +646,7 @@ export function createBetterAuthCallbackHandler<
 
 			console.log(
 				"[Sigma BA Callback]",
-				isNewUser ? "Created new user:" : "Found existing user:",
-				userId,
+				isNewUser ? "Created new user" : "Found existing user",
 			);
 
 			// Create or update account record for multi-provider support.
@@ -688,10 +683,7 @@ export function createBetterAuthCallbackHandler<
 				);
 			}
 
-			console.log(
-				"[Sigma BA Callback] Session created:",
-				`${session.token.substring(0, 20)}...`,
-			);
+			console.log("[Sigma BA Callback] Session created");
 
 			// Build session cookie
 			const sessionCookieName = ctx.authCookies.sessionToken.name;

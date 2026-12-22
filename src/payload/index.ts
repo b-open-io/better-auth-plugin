@@ -261,8 +261,6 @@ export function createPayloadCallbackHandler(config: PayloadCallbackConfig) {
 
 			console.log("[Sigma Payload Callback] Token exchange success:", {
 				hasBap: !!result.user.bap,
-				name: result.user.name,
-				bapId: result.user.bap_id?.substring(0, 20) || "none",
 			});
 
 			// Get Payload instance
@@ -409,8 +407,7 @@ export function createPayloadCallbackHandler(config: PayloadCallbackConfig) {
 
 			console.log(
 				"[Sigma Payload Callback]",
-				isNewUser ? "Created new user:" : "Found existing user:",
-				userId,
+				isNewUser ? "Created new user" : "Found existing user",
 			);
 
 			// Create session using Better Auth's internal adapter
@@ -482,7 +479,7 @@ export function createPayloadCallbackHandler(config: PayloadCallbackConfig) {
 			if (secure) cookieParts.push("Secure");
 			if (maxAge) cookieParts.push(`Max-Age=${maxAge}`);
 
-			console.log("[Sigma Payload Callback] Session created for user:", userId);
+			console.log("[Sigma Payload Callback] Session created");
 			console.log("[Sigma Payload Callback] Setting cookie:", cookieName);
 
 			return Response.json(

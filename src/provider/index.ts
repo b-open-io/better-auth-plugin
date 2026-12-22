@@ -273,7 +273,7 @@ async function ensureBapOrganization(
 			},
 			forceAllowId: true,
 		});
-		debug.log(`Created organization for BAP ID: ${bapId.substring(0, 20)}...`);
+		debug.log("Created organization for a BAP ID");
 	} catch (error: unknown) {
 		if (
 			error &&
@@ -281,9 +281,7 @@ async function ensureBapOrganization(
 			"code" in error &&
 			error.code === "23505"
 		) {
-			debug.log(
-				`Organization already exists (race): ${bapId.substring(0, 20)}...`,
-			);
+			debug.log("Organization already exists (race)");
 			return;
 		}
 		throw error;
@@ -549,9 +547,7 @@ export const sigmaProvider = (
 								return;
 							}
 
-							debug.log(
-								`Found BAP ID in token referenceId: user=${userId.substring(0, 15)}... bap=${referenceId.substring(0, 15)}...`,
-							);
+							debug.log("Found a BAP ID in the token referenceId");
 
 							// Update user record with selected identity's profile data
 							const pool = options.getPool();
@@ -580,7 +576,7 @@ export const sigmaProvider = (
 										: null;
 								if (profile.image && !safeImage) {
 									debug.warn(
-										`Skipping data URI image for user ${userId.substring(0, 15)}... (${profile.image.length} bytes). ` +
+										`Skipping data URI image (${profile.image.length} bytes). ` +
 											"Data URI images are too large for session cookies. Use a URL instead.",
 									);
 								}
@@ -776,17 +772,7 @@ export const sigmaProvider = (
 				},
 				async (ctx) => {
 					try {
-						// Debug logging for sign-in request
-						const allHeaders: Record<string, string> = {};
-						ctx.headers?.forEach((value, key) => {
-							allHeaders[key] =
-								key.toLowerCase() === "x-auth-token"
-									? `${value.substring(0, 20)}...` // Truncate sensitive token
-									: value;
-						});
 						debug.log("Sign-in request received", {
-							headers: allHeaders,
-							body: ctx.body,
 							hasAuthToken: !!ctx.headers?.get("x-auth-token"),
 						});
 
@@ -922,9 +908,7 @@ export const sigmaProvider = (
 							);
 
 							if (bapId) {
-								debug.log(
-									`BAP ID resolved and registered: ${bapId.substring(0, 20)}...`,
-								);
+								debug.log("BAP ID resolved and registered");
 
 								await ensureBapOrganizationOnEnrollment(
 									options?.organizations,
@@ -986,7 +970,7 @@ export const sigmaProvider = (
 											: null;
 									if (selectedProfile.image && !safeImage) {
 										debug.warn(
-											`Skipping data URI image for user ${user.id.substring(0, 15)}... (${selectedProfile.image.length} bytes). ` +
+											`Skipping data URI image (${selectedProfile.image.length} bytes). ` +
 												"Data URI images are too large for session cookies. Use a URL instead.",
 										);
 									}
@@ -1054,10 +1038,10 @@ export const sigmaProvider = (
 							},
 						});
 					} catch (error) {
-						debug.error("signInSigma unhandled error:", error);
-						if (error instanceof Error) {
-							debug.error("Stack:", error.stack);
-						}
+						debug.error(
+							"signInSigma unhandled error:",
+							error instanceof Error ? error.message : "unknown error",
+						);
 						throw error;
 					}
 				},

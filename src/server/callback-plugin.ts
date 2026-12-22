@@ -158,11 +158,7 @@ export function sigmaCallbackPlugin(
 
 					const bapId = result.user.bap_id || bap?.idKey;
 
-					console.log(
-						"[Sigma Callback Plugin] Token exchange success: sub=%s, bapId=%s",
-						result.user.sub,
-						bapId?.substring(0, 20) || "none",
-					);
+					console.log("[Sigma Callback Plugin] Token exchange success");
 
 					const synthetic = `${bapId || result.user.sub}@${emailDomain}`;
 					const name =
