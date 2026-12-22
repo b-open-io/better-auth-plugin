@@ -102,6 +102,15 @@ bun add @better-auth/oauth-provider
 bun add payload-auth
 ```
 
+Tested ranges (see the changelog for 0.0.104): `better-auth` and
+`@better-auth/oauth-provider` 1.7.3 through 1.7.31; `@bsv/sdk` 2.5.0 and 4.3.0
+(signatures, addresses and key derivation are byte-identical across them);
+`bsv-bap` 0.1.23 and 0.3.7 (the member key `/client/sync` signs with is the
+same in both; `bsv-bap` 0.3 reports a different `rootAddress`/`bapId` for the
+same path, which this package does not use); `payload-auth` 0.6 and 3.x.
+`bitcoin-auth` 0.0.8 declares `@bsv/sdk ^2.0.6` as a peer and works with
+SDK 4.3.0, but a strict npm install may warn until it lists 4.
+
 `@better-auth/oauth-provider` is **not** a dependency of this package — install
 it yourself, at a version matching your `better-auth` (1.7.x). Running your own
 auth server needs *both* plugins configured: `sigmaProvider()` adds Bitcoin/BAP
@@ -747,6 +756,30 @@ export const auth = betterAuth({
 ### `organizations.ensureOnEnrollment`
 
 By default the provider writes the `organization` and `member` rows for a BAP identity itself while enrolling a user, during sign-up and sign-in. That default is `true`, so setting nothing keeps the existing behaviour. Set it to `false` when the application creates the organization after its own profile row, e.g. sigma-auth, where `organization.id` carries a foreign key onto a profile the application writes later in the flow — with the option off the plugin performs no organization or member write at all and logs one debug line instead.
+
+### What a signature covers
+
+For the `authorization_code` and `refresh_token` grants the hook verifies the
+`X-Auth-Token` over the exact bytes of the urlencoded form it received, which is
+what Better Auth reads (repeated `resource` values included). A request that
+names two services is therefore signed as `...&resource=a&resource=b`. The text
+rebuilt from the parsed body is still accepted when it carries exactly the same
+field/value pairs as the form, so apps that sign `new URLSearchParams(body)` and
+send the same string need no change. A request whose form carries a field, a
+repeated field or a value that the signature did not cover is refused. Direct
+server calls and JSON bodies have no raw form and use the rebuilt text.
+
+An `Authorization: Basic` header must name the same client as `client_id`.
+
+### `syncProfileToUser`
+
+By default (`true`, unchanged) the selected identity's name and image are copied
+onto the Better Auth `user` row at sign-in and at each code exchange, because the
+id_token's `name` and `picture` come from `user.name` and `user.image`. `user`
+is one row per person, so it shows whichever identity signed in last. A host
+that supplies identity claims itself (userinfo and `customIdTokenClaims` reading
+the grant's `referenceId`) can set `syncProfileToUser: false`; the provider then
+writes nothing to `user` and skips the profile read.
 
 ### `resolveOAuthClientAuthentication` (opt-in, off by default)
 

@@ -90,6 +90,20 @@ interface OAuthClient extends BaseOAuthClient {
  * Configuration options for the Sigma Auth provider plugin
  */
 export interface SigmaProviderOptions {
+	/**
+	 * Copy the selected identity's profile name and image onto the Better Auth
+	 * `user` row at sign-in and at each authorization-code exchange. Default
+	 * `true`, the behaviour of every earlier release, so apps whose id_token
+	 * `name`/`picture` comes from `user.name`/`user.image` keep working.
+	 *
+	 * `user` is one row per person while name and image belong to each identity,
+	 * so the copy makes the row show whichever identity signed in last. A host
+	 * that serves identity claims itself (userinfo and `customIdTokenClaims`
+	 * reading the profile of the grant's `referenceId`) should set `false`: the
+	 * provider then writes nothing to `user` and skips the profile reads.
+	 */
+	syncProfileToUser?: boolean;
+
 	/** Opt-in, off by default. Server-owned policy only: omitted or unknown modes
 	 * retain Bitcoin signatures. "standard-public" must come from the server's own
 	 * record of how the client registered, never from request metadata or a missing
@@ -472,8 +486,9 @@ export const sigmaProvider = (
 							return; // Token exchange failed, skip profile update
 						}
 
-						// Only proceed if we have getPool for profile lookup
-						if (!options?.getPool) {
+						// Only proceed if we have getPool for profile lookup, and the host
+						// has not taken over identity claims (syncProfileToUser: false).
+						if (!options?.getPool || options.syncProfileToUser === false) {
 							return;
 						}
 
@@ -1042,7 +1057,9 @@ export const sigmaProvider = (
 									}>;
 								};
 
-								if (selectedBapId) {
+								if (options?.syncProfileToUser === false) {
+									profileResult = { rows: [] };
+								} else if (selectedBapId) {
 									// Query profile for selected identity
 									// Use pool.query() directly to avoid connect/release pattern
 									profileResult = await pool.query<{

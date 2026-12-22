@@ -76,7 +76,7 @@ The `sigmaAdminPlugin()` provides Bitcoin-native role resolution:
 
 - `better-auth` - Core auth framework (peer dependency)
 - `bitcoin-auth` - Token generation/verification for signed requests
-- `@bsv/sdk` - Bitcoin SV SDK (optional peer dependency for PublicKey)
+- `@bsv/sdk` - Bitcoin SV SDK (optional peer, 2.5+ or 4.3+; byte-identical signing across them)
 - `@neondatabase/serverless` - Postgres pool type (optional)
 - `zod` - Schema validation (optional)
 
@@ -85,7 +85,7 @@ The `sigmaAdminPlugin()` provides Bitcoin-native role resolution:
 Client apps need:
 - `NEXT_PUBLIC_SIGMA_AUTH_URL` - Auth server URL (default: https://auth.sigmaidentity.com)
 - `NEXT_PUBLIC_SIGMA_CLIENT_ID` - OAuth client ID
-- `SIGMA_MEMBER_PRIVATE_KEY` - WIF for signing token exchange (server-side)
+- `SIGMA_ACCOUNT_PRIVATE_KEY` - WIF for signing token exchange (server-side)
 
 ## Type System
 

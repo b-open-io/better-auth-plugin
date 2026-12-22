@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.0.104
+
+One release for everything below; it includes the unreleased work after 0.0.103.
+
+### Security
+- Upgrade `@bsv/sdk` to the remediated releases for GHSA-5vmp-9hjc-rfwp (PR #8, Ty Everett) and test against both 2.5.0 and 4.3.0.
+- The token hook refuses an `Authorization: Basic` header that names a different client than the body's `client_id`, or that cannot be decoded. Before, a valid signature for the caller's own app could be paired with another signed app's client secret (PR #11).
+
+### Fixed
+- After a valid signature the hook no longer returns a copy of the request context, which overwrote changes earlier hooks made (a corrected resource address gave signed apps `invalid_target`) (PR #11).
+- The signature is verified over the exact bytes of the urlencoded form the library will read. A request naming two services now verifies when signed as sent (before it always failed, because the rebuilt text had `a,b`). The rebuilt text is still accepted when it carries the same field/value pairs, so existing signers need no change. A request with a repeated field or a value the signature did not cover is now refused; before, a repeated field slipped past the rebuilt text.
+- `CLAUDE.md` named the removed `SIGMA_MEMBER_PRIVATE_KEY`.
+
+### Added
+- `syncProfileToUser` (default `true`, unchanged). `false` stops copying the selected identity's name and image onto `user` and skips the profile read (issue #9).
+- Peer ranges: `@bsv/sdk ^2.5.0 || ^4.3.0`, `bsv-bap ^0.1.23 || ^0.3.7`, `payload-auth ^0.6.0 || ^3.0.0`.
+
+### Changed
+- Every development dependency is at its latest release: better-auth and @better-auth/oauth-provider 1.7.31, @bsv/sdk 4.3.0, bsv-bap 0.3.7, @neondatabase/serverless 1.2.2, @better-fetch/fetch 1.3.3, zod 4.6.7, biome 2.6.11, typescript 7.1.2, @types/bun 1.5.0, @types/node 26.6.12. Tests that use the TypeScript compiler API use `@typescript/typescript6`, because TypeScript 7 does not expose it. The `@better-auth/utils` reference test now checks the installed version against `@better-auth/core`'s peer range.
+
+### Notes for users
+- No existing call changes behaviour, except: a token request whose form repeats a field that was not signed, or whose Basic header names another client, is now refused.
+
 ## Unreleased
 
 ### Fixed
