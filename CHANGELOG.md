@@ -3,7 +3,7 @@
 ## 0.0.103
 
 ### Added
-- Opt-in `resolveOAuthClientAuthentication` on `sigmaProvider`. A server may classify a client as `"standard-public"`; only a non-disabled, `tokenEndpointAuthMethod: "none"` client with no `accountPubkey` and no `ownerBapId` is then allowed to skip the Bitcoin signature check on the `authorization_code` and `refresh_token` grants. Better Auth still validates PKCE, grant, redirect, scopes and tokens. Default off: without the option every client still needs a signature, exactly as in 0.0.102. A resolver that throws fails the request.
+- Opt-in `resolveOAuthClientAuthentication` on `sigmaProvider`. A server may classify a client as `"standard-public"`; only a non-disabled, `tokenEndpointAuthMethod: "none"` client with no `accountPubkey` and no `ownerBapId` is then allowed to skip the Bitcoin signature check on the `authorization_code` and `refresh_token` grants. Better Auth still validates PKCE, grant, redirect, scopes and tokens. Default off: without the option every client still needs a signature, exactly as in 0.0.102. A resolver that throws fails the request. The skip also requires that the request names exactly the one client judged and carries no other client authentication (Authorization header, client_secret, client_assertion(_type), client_id in the query or URL, repeated or differing client_id); otherwise the signature is still required. Both grants use one helper.
 
 ## 0.0.102
 

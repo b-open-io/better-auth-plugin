@@ -17,8 +17,9 @@ import { parseAuthToken, verifyAuthToken } from "bitcoin-auth";
 import { z } from "zod";
 import { sha256Base64UrlNoPad } from "../utils/webcrypto.js";
 import {
-	mayUseStandardPublicOAuth,
 	type ResolveOAuthClientAuthentication,
+	standardPublicMayProceed,
+	type TokenRequestView,
 } from "./oauth-client-authentication.js";
 
 /**
@@ -607,7 +608,8 @@ export const sigmaProvider = (
 
 							const client = clients[0] as OAuthClient;
 							if (
-								await mayUseStandardPublicOAuth(
+								await standardPublicMayProceed(
+									ctx as unknown as TokenRequestView,
 									clients[0],
 									options?.resolveOAuthClientAuthentication,
 								)
@@ -735,7 +737,8 @@ export const sigmaProvider = (
 
 							const client = clients[0] as OAuthClient;
 							if (
-								await mayUseStandardPublicOAuth(
+								await standardPublicMayProceed(
+									ctx as unknown as TokenRequestView,
 									clients[0],
 									options?.resolveOAuthClientAuthentication,
 								)
