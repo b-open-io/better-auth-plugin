@@ -6,6 +6,7 @@ import { betterAuth } from "better-auth";
 import { memoryAdapter } from "better-auth/adapters/memory";
 import { createAuthMiddleware } from "better-auth/api";
 import { getAuthToken } from "bitcoin-auth";
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { type SigmaProviderOptions, sigmaProvider } from "./index.js";
 
 // The token endpoint of the real, unmodified @better-auth/oauth-provider with
@@ -289,7 +290,39 @@ async function boot(option: "on" | "off", extra: BootOptions = {}) {
 		});
 		return key;
 	}
+	/** An app that proves itself with its own key set (private_key_jwt), as a URL-identified app like ChatGPT does. */
+	async function keySetApp(clientId: string) {
+		const { publicKey, privateKey } = await generateKeyPair("RS256");
+		const jwk = { ...(await exportJWK(publicKey)), alg: "RS256", kid: "k1" };
+		await context.adapter.create({
+			model: "oauthClient",
+			data: {
+				clientId,
+				name: clientId,
+				redirectUris: [CALLBACK],
+				scopes: ["openid", "profile", "offline_access"],
+				tokenEndpointAuthMethod: "private_key_jwt",
+				jwks: JSON.stringify({ keys: [jwk] }),
+				grantTypes: ["authorization_code", "refresh_token"],
+				responseTypes: ["code"],
+				createdAt: new Date(),
+				updatedAt: new Date(),
+			},
+		});
+		const assertion = (claims: { iss?: string; sub?: string } = {}) =>
+			new SignJWT({})
+				.setProtectedHeader({ alg: "RS256", kid: "k1" })
+				.setIssuer(claims.iss ?? clientId)
+				.setSubject(claims.sub ?? clientId)
+				.setAudience(`${ORIGIN}/api/auth${TOKEN}`)
+				.setIssuedAt()
+				.setExpirationTime("2m")
+				.setJti(crypto.randomUUID())
+				.sign(privateKey);
+		return { assertion };
+	}
 	return {
+		keySetApp,
 		publicIds,
 		betterAuthIds,
 		register,
@@ -763,6 +796,199 @@ for (const grant of ["authorization_code", "refresh_token"] as const) {
 				c.headers,
 			);
 			expect(assertion.ok).toBe(false);
+		});
+	});
+}
+
+const ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
+
+/** The form with its client_id taken out: the client is named only by its credentials. */
+function withoutClientId(form: Record<string, string>): Record<string, string> {
+	const { client_id: _named, ...rest } = form;
+	return rest;
+}
+
+for (const grant of ["authorization_code", "refresh_token"] as const) {
+	describe(`real oauth-provider, ${grant}: the client named only by its credentials (RFC 6749 2.3.1, RFC 7523 3)`, () => {
+		async function liveForm(
+			h: Awaited<ReturnType<typeof boot>>,
+			id: string,
+			credentials: () => Promise<{
+				headers: Record<string, string>;
+				form: Record<string, string>;
+			}>,
+		) {
+			const first = h.codeForm(id, await h.authorizationCode(id));
+			if (grant === "authorization_code") return first;
+			const c = await credentials();
+			const exchanged = await h.post(h.enc({ ...first, ...c.form }), c.headers);
+			if (!exchanged.refresh)
+				throw new Error(
+					`control failed: ${exchanged.error} ${exchanged.description}`,
+				);
+			return h.refreshForm(id, exchanged.refresh);
+		}
+
+		test("client_secret_basic with no client_id in the body is authenticated by Better Auth", async () => {
+			const h = await boot("on");
+			const app = await h.register("client_secret_basic");
+			h.betterAuthIds.add(app.client_id);
+			const headers = h.basic(app.client_id, app.client_secret as string);
+			const form = await liveForm(h, app.client_id, async () => ({
+				headers,
+				form: {},
+			}));
+			const result = await h.post(h.enc(withoutClientId(form)), headers);
+			expect({ ok: result.ok, d: result.description }).toEqual({
+				ok: true,
+				d: undefined,
+			});
+		});
+
+		test("private_key_jwt with the client named only in the assertion is authenticated by Better Auth", async () => {
+			const h = await boot("on");
+			const id = "https://client.example/oauth/client.json";
+			const app = await h.keySetApp(id);
+			h.betterAuthIds.add(id);
+			const credentials = async () => ({
+				headers: {},
+				form: {
+					client_assertion_type: ASSERTION_TYPE,
+					client_assertion: await app.assertion(),
+				},
+			});
+			const form = await liveForm(h, id, credentials);
+			const result = await h.post(
+				h.enc({ ...withoutClientId(form), ...(await credentials()).form }),
+				{},
+			);
+			expect({ ok: result.ok, d: result.description }).toEqual({
+				ok: true,
+				d: undefined,
+			});
+		});
+
+		test("a wrong secret or a forged assertion is still refused", async () => {
+			const h = await boot("on");
+			const app = await h.register("client_secret_basic");
+			h.betterAuthIds.add(app.client_id);
+			const good = h.basic(app.client_id, app.client_secret as string);
+			const form = await liveForm(h, app.client_id, async () => ({
+				headers: good,
+				form: {},
+			}));
+			const wrong = await h.post(
+				h.enc(withoutClientId(form)),
+				h.basic(app.client_id, "not-the-secret"),
+			);
+			expect([wrong.ok, wrong.status, wrong.error]).toEqual([
+				false,
+				401,
+				"invalid_client",
+			]);
+			const id = "https://keys.example/client.json";
+			const keyed = await h.keySetApp(id);
+			h.betterAuthIds.add(id);
+			const kform = await liveForm(h, id, async () => ({
+				headers: {},
+				form: {
+					client_assertion_type: ASSERTION_TYPE,
+					client_assertion: await keyed.assertion(),
+				},
+			}));
+			const other = await h.keySetApp("https://other.example/client.json");
+			const forged = await h.post(
+				h.enc({
+					...withoutClientId(kform),
+					client_assertion_type: ASSERTION_TYPE,
+					client_assertion: await other.assertion({ iss: id, sub: id }),
+				}),
+				{},
+			);
+			expect([forged.ok, forged.status, forged.error]).toEqual([
+				false,
+				401,
+				"invalid_client",
+			]);
+		});
+
+		test("credentials naming two different clients are refused", async () => {
+			const h = await boot("on");
+			const id = "https://keys.example/client.json";
+			const keyed = await h.keySetApp(id);
+			h.betterAuthIds.add(id);
+			const other = await h.register("client_secret_basic");
+			h.betterAuthIds.add(other.client_id);
+			const form = await liveForm(h, id, async () => ({
+				headers: {},
+				form: {
+					client_assertion_type: ASSERTION_TYPE,
+					client_assertion: await keyed.assertion(),
+				},
+			}));
+			const mixed = await h.post(
+				h.enc({
+					...withoutClientId(form),
+					client_assertion_type: ASSERTION_TYPE,
+					client_assertion: await keyed.assertion(),
+				}),
+				h.basic(other.client_id, other.client_secret as string),
+			);
+			// A Basic header and an assertion together name no single client.
+			expect([mixed.ok, mixed.status, mixed.description]).toEqual([
+				false,
+				400,
+				"Missing client_id in request body",
+			]);
+			const split = await h.post(
+				h.enc({
+					...withoutClientId(form),
+					client_assertion_type: ASSERTION_TYPE,
+					client_assertion: await keyed.assertion({ sub: other.client_id }),
+				}),
+				{},
+			);
+			// iss and sub disagree: neither client is judged, nothing proceeds.
+			expect([split.ok, split.status, split.description]).toEqual([
+				false,
+				400,
+				"Missing client_id in request body",
+			]);
+		});
+
+		test("a Bitcoin-signed app, a public app, or no server policy still needs client_id in the body", async () => {
+			for (const option of ["on", "off"] as const) {
+				const h = await boot(option);
+				const app = await h.register("client_secret_basic");
+				// Not classified "better-auth-client": the Bitcoin signature path, which reads the signed body.
+				const headers = h.basic(app.client_id, app.client_secret as string);
+				// The hook decides before Better Auth reads the code or refresh token.
+				const form =
+					grant === "authorization_code"
+						? h.codeForm(
+								app.client_id,
+								await h.authorizationCode(app.client_id),
+							)
+						: h.refreshForm(app.client_id, "a-refresh-token");
+				const result = await h.post(h.enc(withoutClientId(form)), headers);
+				expect([option, result.status, result.description]).toEqual([
+					option,
+					400,
+					"Missing client_id in request body",
+				]);
+			}
+			const h = await boot("on");
+			const pub = await h.register("none");
+			h.publicIds.add(pub.client_id);
+			const form =
+				grant === "authorization_code"
+					? h.codeForm(pub.client_id, await h.authorizationCode(pub.client_id))
+					: h.refreshForm(pub.client_id, "a-refresh-token");
+			const result = await h.post(h.enc(withoutClientId(form)), {});
+			expect([result.status, result.description]).toEqual([
+				400,
+				"Missing client_id in request body",
+			]);
 		});
 	});
 }

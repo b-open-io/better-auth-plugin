@@ -15,7 +15,10 @@ import {
 import { parseAuthToken, verifyAuthToken } from "bitcoin-auth";
 import { z } from "zod";
 import { sha256Base64UrlNoPad } from "../utils/webcrypto.js";
-import { assertBasicHeaderNamesThisClient } from "./basic-header-client.js";
+import {
+	assertBasicHeaderNamesThisClient,
+	credentialClientId,
+} from "./basic-header-client.js";
 import {
 	betterAuthClientMayProceed,
 	type ResolveOAuthClientAuthentication,
@@ -654,8 +657,20 @@ export const sigmaProvider = (
 							});
 						}
 
-						const clientId = fields.client_id;
-						if (typeof clientId !== "string" || !clientId) {
+						// A client that authenticates with a Basic header or a signed
+						// assertion may leave client_id out of the body (RFC 6749 2.3.1,
+						// RFC 7523 3). Only an app Better Auth authenticates itself is
+						// read that way; a Bitcoin-signed app names itself in the signed body.
+						const bodyClientId =
+							typeof fields.client_id === "string" && fields.client_id
+								? fields.client_id
+								: undefined;
+						const clientId =
+							bodyClientId ??
+							(fields.client_id === undefined
+								? credentialClientId(fields, ctx.headers, ctx.request?.headers)
+								: undefined);
+						if (!clientId) {
 							throw new APIError("BAD_REQUEST", {
 								error: "invalid_request",
 								error_description: "Missing client_id in request body",
@@ -697,6 +712,12 @@ export const sigmaProvider = (
 							))
 						) {
 							return;
+						}
+						if (!bodyClientId) {
+							throw new APIError("BAD_REQUEST", {
+								error: "invalid_request",
+								error_description: "Missing client_id in request body",
+							});
 						}
 
 						// Validate client authentication via Bitcoin signature

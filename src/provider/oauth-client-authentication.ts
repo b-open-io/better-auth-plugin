@@ -169,11 +169,16 @@ export async function requestActsOnlyAsClient(
 		const body = view.body;
 		if (!body || typeof body !== "object" || Array.isArray(body)) return false;
 		const fields = body as Record<string, unknown>;
-		if (fields.client_id !== clientId) return false;
+		// The body names this client, or names none and a credential does
+		// (a Basic header or a client assertion, each checked below).
+		const namedInBody = fields.client_id !== undefined;
+		if (namedInBody && fields.client_id !== clientId) return false;
+		let namedByCredential = false;
 		for (const headers of [view.request?.headers, view.headers]) {
 			const authorization = headers?.get("authorization");
-			if (authorization != null && basicClientId(authorization) !== clientId)
-				return false;
+			if (authorization == null) continue;
+			if (basicClientId(authorization) !== clientId) return false;
+			namedByCredential = true;
 		}
 		const query = view.query;
 		if (query && typeof query === "object") {
@@ -200,12 +205,15 @@ export async function requestActsOnlyAsClient(
 			if (type.includes("application/x-www-form-urlencoded")) {
 				const params = new URLSearchParams(await view.request.clone().text());
 				const ids = params.getAll("client_id");
-				if (ids.length !== 1 || ids[0] !== clientId) return false;
+				if (ids.length !== (namedInBody ? 1 : 0)) return false;
+				if (namedInBody && ids[0] !== clientId) return false;
 				const raw = params.getAll("client_assertion");
 				if (raw.length > 1) return false;
 				assertions.push(...raw);
 			}
 		}
+		if (assertions.length > 0) namedByCredential = true;
+		if (!(namedInBody || namedByCredential)) return false;
 		return assertions.every((a) => assertionNamesOnly(a, clientId));
 	} catch {
 		return false;
