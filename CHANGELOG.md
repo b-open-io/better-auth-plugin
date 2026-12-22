@@ -34,6 +34,7 @@ One release for everything below; it includes the unreleased work after 0.0.103.
 - A stale `src/next/index.ts.rej` file.
 
 ### Notes for users
+- The signer iframe now carries `allow="publickey-credentials-get; publickey-credentials-create; storage-access"` for Sigma's origin (no `sandbox`, so Sigma's approval popups still open). Embedding apps with a strict `Permissions-Policy` must not block those for Sigma's origin.
 - A person a Payload app created with 0.0.103 without a verified address (placeholder `<sub>@sigma.identity` address) is found again on the next sign-in under the same linking rules, and gets the account record then.
 - The Payload `getPayloadAuth` object no longer needs `findByID`; when it has one it is used, otherwise `find` by id.
 - Apps that use the callbacks and relied on an unverified Sigma address matching an existing account will now get a new account or a 403. That is the fix.
