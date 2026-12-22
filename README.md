@@ -887,6 +887,31 @@ This is a Better Auth configuration requirement.
 
 Register every domain you deploy to — including Vercel preview URLs — as an allowed redirect URI in your Sigma OAuth client settings.
 
+### `web clients require https redirect URIs on non-loopback hosts`
+
+A public app or agent registered itself with a localhost callback as a web app: it sent `"application_type": "web"` or left the field out. Register again with `"application_type": "native"`:
+
+```bash
+curl -X POST https://auth.sigmaidentity.com/api/auth/oauth2/register \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "client_name": "My agent",
+    "application_type": "native",
+    "redirect_uris": ["http://localhost:8787/callback"],
+    "token_endpoint_auth_method": "none",
+    "grant_types": ["authorization_code", "refresh_token"],
+    "response_types": ["code"]
+  }'
+```
+
+Send `application_type` every time: `"native"` when the app runs on the person's own computer, with a localhost or custom-scheme callback; `"web"` when it is hosted, with an `https` callback.
+
+This is for apps that register themselves. An app that uses this package's callback helpers is registered in your Sigma account instead, with its signing key.
+
+### Old refresh token used again
+
+Keep only the newest refresh token. Using an old one again ends all of that person's sign-ins to your app, on every device.
+
 ### `SIGMA_ACCOUNT_PRIVATE_KEY` mismatch
 
 The WIF key in your environment must correspond to the public key registered as `accountPubkey` on your OAuth client record. If they differ, the signature verification step will reject every token exchange with `invalid_client`.
