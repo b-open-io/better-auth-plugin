@@ -43,6 +43,7 @@ import {
 	isPublicAddress,
 	type PublicFetchDeps,
 } from "./public-fetch.js";
+import { releaseOnce } from "./service.js";
 
 const DELEGATION_TYPE = "30kchAJIGfLxzCNloCJNLI3AtkgA8UbkxlXU2Cj4PpA=";
 const HANDLE_TYPE = "XgCFdUfxEcI+3xtDjsIuSAjMl5EwzCUjsQc45ds1lC8=";
@@ -585,6 +586,7 @@ describe("agent and service, end to end", () => {
 			{ valid: "true" },
 			{ serialNumber: "A".repeat(43) + "=" },
 			{ checkedAt: "2026-12-22 12:00:00" },
+			{ checkedAt: "2026-02-30T12:00:00Z" },
 			{ checkedAt: undefined },
 			{ expiry: new Date(Date.now() - 1000).toISOString() },
 			{ certifier: pub(PrivateKey.fromRandom()) },
@@ -850,6 +852,27 @@ describe("agent and service, end to end", () => {
 			{ error: "ACTION_OUT_OF_SCOPE" },
 		);
 		expect(requests.length).toBe(before);
+	});
+});
+
+describe("release", () => {
+	test("a release that throws at once is still called only once", async () => {
+		let calls = 0;
+		const give = releaseOnce(
+			() => {
+				calls += 1;
+				throw new Error("store down");
+			},
+			{
+				principalIdentityKey: "02".padEnd(66, "0"),
+				satoshis: 1,
+				serialNumber: "s",
+				totalCap: 1,
+			},
+		);
+		await expect(give()).rejects.toThrow("store down");
+		await expect(give()).rejects.toThrow("store down");
+		expect(calls).toBe(1);
 	});
 });
 

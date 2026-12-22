@@ -22,7 +22,11 @@ import {
 	standardPublicMayProceed,
 	type TokenRequestView,
 } from "./oauth-client-authentication.js";
-import { type SignedBodyView, verifySignedRequest } from "./signed-body.js";
+import {
+	SIGNED_REQUEST_MAX_AGE_MINUTES,
+	type SignedBodyView,
+	verifySignedRequest,
+} from "./signed-body.js";
 
 /**
  * Hash a token using SHA-256, matching oauth-provider's storeTokens: "hashed"
@@ -798,7 +802,9 @@ export const sigmaProvider = (
 							timestamp: parsed.timestamp,
 						};
 
-						const isValid = verifyAuthToken(authToken, verifyData, 5);
+						const isValid = verifyAuthToken(authToken, verifyData, 5, "utf8", {
+							maxAgeMinutes: SIGNED_REQUEST_MAX_AGE_MINUTES,
+						});
 
 						if (!isValid) {
 							throw new APIError("UNAUTHORIZED", {

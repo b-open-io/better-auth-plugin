@@ -107,7 +107,7 @@
 		}
 	},
 	"dependencies": {
-		"bitcoin-auth": "^0.0.8"
+		"bitcoin-auth": "^0.0.9"
 	},
 	"devDependencies": {
 		"@better-auth/oauth-provider": "1.7.31",

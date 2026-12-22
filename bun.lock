@@ -5,7 +5,7 @@
     "": {
       "name": "@sigma-auth/better-auth-plugin",
       "dependencies": {
-        "bitcoin-auth": "^0.0.8",
+        "bitcoin-auth": "^0.0.9",
       },
       "devDependencies": {
         "@better-auth/oauth-provider": "1.7.31",
@@ -176,7 +176,7 @@
 
     "better-call": ["better-call@1.4.6", "", { "dependencies": { "@better-auth/utils": "^0.5.0", "@better-fetch/fetch": "^1.3.1", "rou3": "^0.9.1", "set-cookie-parser": "^3.1.2" }, "peerDependencies": { "zod": "^4.0.0" }, "optionalPeers": ["zod"] }, "sha512-tJ3lkMFeQProwiuZiQApwgVmYmBfXM4sAP7HxMsnAFtl4NWZhamG+RGoMNgHwGYkmcB+3eWyo3vgt4sWUUSdQA=="],
 
-    "bitcoin-auth": ["bitcoin-auth@0.0.8", "", { "peerDependencies": { "@bsv/sdk": "^2.0.6", "typescript": "^5.8.3" } }, "sha512-pU/ozaXjWMsF/Tmc3ZFU1OotMHdV/v07m4MZ7N8Y10LM6axq6ZnUvAKw3iONLNGUtwtelwVn2/sL4XtliVVLIg=="],
+    "bitcoin-auth": ["bitcoin-auth@0.0.9", "", { "peerDependencies": { "@bsv/sdk": "^2.0.6 || ^3.0.0 || ^4.0.0", "typescript": "^5.8.3" }, "optionalPeers": ["typescript"] }, "sha512-aF5HgR/00c/Uc6a0u2YyciHkSlLDdYK49QKO0Yo/eAOQnEe8u4m6MVhUBBpstgJAEOxGazYGDQeTpvu7wMU9/g=="],
 
     "body-parser": ["body-parser@2.4.0", "", { "dependencies": { "bytes": "^3.1.2", "content-type": "^2.1.0", "debug": "^4.4.3", "http-errors": "^2.0.1", "iconv-lite": "^0.7.3", "on-finished": "^2.4.1", "qs": "^6.16.1", "raw-body": "^3.0.2", "type-is": "^2.1.0" } }, "sha512-Ifk1KcLrxaGt1occQagQNFNNOqRt1LFuehEnHHzB8Z6cRgIxRU1TBaiIsUiCdA+gy5PL7Y1IX31DNKkRmxtXjQ=="],
 

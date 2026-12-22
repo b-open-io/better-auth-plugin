@@ -78,7 +78,10 @@ export interface AgentCheckOptions {
 	 * zero first. True when the amount fit and is now held; false when it did
 	 * not, which refuses with CAP_EXCEEDED. Called only for an action that
 	 * spends under a permission with a `totalCap`, and only once every other
-	 * check has passed. Required before such an action can pass.
+	 * check has passed. Required before such an action can pass. It must
+	 * settle: `verify` waits for it. A throw refuses with CAP_EXCEEDED and
+	 * nothing is released, so a store that may have committed before failing
+	 * must reconcile that row itself.
 	 */
 	reserve?: (spend: AgentSpend) => Promise<boolean>;
 	/**
@@ -365,10 +368,12 @@ async function resolveHandle(
 }
 
 function isUtcInstant(value: unknown): value is string {
+	if (typeof value !== "string" || !ISO_UTC.test(value)) return false;
+	const time = Date.parse(value);
+	// Date.parse rolls 2026-02-30 over to March: a real date reads back the same.
 	return (
-		typeof value === "string" &&
-		ISO_UTC.test(value) &&
-		Number.isFinite(Date.parse(value))
+		Number.isFinite(time) &&
+		new Date(time).toISOString().slice(0, 19) === value.slice(0, 19)
 	);
 }
 
@@ -540,13 +545,16 @@ async function checkLocally(
 	return { certificate, perActionCap, terms, totalCap };
 }
 
-function releaseOnce(
+/** @internal Exported for tests; not part of the package surface. */
+export function releaseOnce(
 	release: (spend: AgentSpend) => Promise<void>,
 	spend: AgentSpend,
 ): () => Promise<void> {
 	let done: Promise<void> | undefined;
 	return () => {
-		done ??= release({ ...spend });
+		// Settled through a promise so a release that throws at once is still
+		// called only once.
+		done ??= Promise.resolve().then(() => release({ ...spend }));
 		return done;
 	};
 }
@@ -566,8 +574,15 @@ export function createAgentCheck(options: AgentCheckOptions): AgentCheck {
 	}
 	return {
 		serviceIdentityKey: key.toPublicKey().toString(),
-		async verify(request) {
+		async verify(given) {
 			try {
+				// Read once: the caller's object may change while the checks wait.
+				const request: AgentCheckRequest = {
+					delegation: given.delegation,
+					identityKey: given.identityKey,
+					scope: given.scope,
+					satoshis: given.satoshis,
+				};
 				const local = await checkLocally(request, wallet, new Date());
 				if ("ok" in local) return local;
 				const { certificate, terms } = local;

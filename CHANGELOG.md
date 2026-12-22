@@ -1,16 +1,12 @@
 # Changelog
 
-## Unreleased
-
-### Added
-- `@sigma-auth/better-auth-plugin/agent`: accept an AI agent acting for its owner at your service. `createAgentCheck({ sigmaUrl, serviceKey, fetch?, reserve?, release? })` returns `verify(request)`, which checks the BRC-169 delegation certificate an agent presents over BRC-104 (subject, owner's signature, fields opened with the service key, expiry, scope and caps), then asks Sigma whether the permission is on (`GET /api/brc169/delegations/status`, every request), resolves the owner's handle and reads the revocation output. Last, a spend under a `totalCap` is held through the service's atomic `reserve`; a passing verdict carries `release()` for an action that then fails. Fail-closed, no Sigma imports. `presentAgentPermission` and `serviceIdentityKey` are the agent side. Needs `@bsv/sdk` 4.3 or newer.
-- A service's agent key is its BRC-103 identity key, learned by the agent in the BRC-104 handshake; nothing else is published.
-
 ## 0.0.104
 
 One release for everything below; it includes the unreleased work after 0.0.103.
 
 ### Security
+- **`bitcoin-auth` is now `^0.0.9`.** 0.0.9 checks that the signer inside a BRC-77 token's signature is the public key the token names. Before, the provider's token hook and `/sign-in/sigma` relied on 0.0.8, which did not tie the two together. `^0.0.8` does not pick up 0.0.9, so update this package to get it. A malformed token now verifies as false instead of throwing; both call sites already refused on false.
+- The token hook and `/sign-in/sigma` refuse a signed request whose timestamp is more than five minutes from the server's clock, in either direction. Before, a captured `/sign-in/sigma` token could be replayed at any later time. A signer whose clock is more than five minutes off is now refused.
 - **Sign-in no longer attaches to an existing user by an address Sigma has not verified.** The server callback plugin, the Next.js handler and the Payload handler matched a user by email even when Sigma reported `email_verified` as false, then stored the address as verified. They now find the person by the linked Sigma account first, use an email only when `email_verified` is exactly `true`, follow Better Auth's account-linking settings (`enabled`, `disableImplicitLinking`, `requireLocalEmailVerified`), and never mark an unverified address verified. A person without a verified address gets a synthetic address and `emailVerified: false`. If linking is not allowed the callback returns 403 `ACCOUNT_NOT_LINKED`. Update your apps to this release.
 - **Check existing accounts.** If 0.0.103 or earlier attached a Sigma account to the wrong person, that Sigma account still signs in as that person. This release does not repair those users.
 - Updates the BSV SDK past the versions named in PR #8 (Ty Everett).
@@ -27,6 +23,8 @@ One release for everything below; it includes the unreleased work after 0.0.103.
 - Documentation and the Claude Code skills named the removed `SIGMA_MEMBER_PRIVATE_KEY` and `memberPubkey`; they now say `SIGMA_ACCOUNT_PRIVATE_KEY` and `accountPubkey`. The README's `createUser` example stored an unverified address as verified.
 
 ### Added
+- `@sigma-auth/better-auth-plugin/agent`: accept an AI agent acting for its owner at your service. `createAgentCheck({ sigmaUrl, serviceKey, fetch?, reserve?, release? })` returns `verify(request)`, which checks the BRC-169 delegation certificate an agent presents over BRC-104 (subject, owner's signature, fields opened with the service key, expiry, scope and caps), then asks Sigma whether the permission is on (`GET /api/brc169/delegations/status`, every request), resolves the owner's handle and reads the revocation output. Last, a spend under a `totalCap` is held through the service's atomic `reserve`; a passing verdict carries `release()` for an action that then fails. Fail-closed, no Sigma imports. `presentAgentPermission` and `serviceIdentityKey` are the agent side. Needs `@bsv/sdk` 4.3 or newer.
+- A service's agent key is its BRC-103 identity key, learned by the agent in the BRC-104 handshake; nothing else is published.
 - `resolveOAuthClientAuthentication` may return `"better-auth-client"` for an app that has a client secret or its own registered key set but no Bitcoin key and no owner. Better Auth then checks its credentials and the Bitcoin signature is not required. An app with a Bitcoin key or an owner can never have this mode, and the request must name only that client.
 - `additionalGrantTypes` names official grants (today `"client_credentials"`) to leave to Better Auth. Default none.
 - `syncProfileToUser` (default `true`, unchanged). `false` stops copying the selected identity's name and image onto `user` and skips the profile read (issue #9).

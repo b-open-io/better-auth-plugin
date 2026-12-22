@@ -1,5 +1,8 @@
 import { verifyAuthToken } from "bitcoin-auth";
 
+/** A signed request older or newer than this, by its own timestamp, is refused. */
+export const SIGNED_REQUEST_MAX_AGE_MINUTES = 5;
+
 /** The parts of a hook context the signed-text check reads. */
 export interface SignedBodyView {
 	body?: unknown;
@@ -78,6 +81,8 @@ export async function verifySignedRequest(
 				authToken,
 				{ requestPath: "/api/auth/oauth2/token", timestamp, body: text },
 				5,
+				"utf8",
+				{ maxAgeMinutes: SIGNED_REQUEST_MAX_AGE_MINUTES },
 			)
 		) {
 			return true;
