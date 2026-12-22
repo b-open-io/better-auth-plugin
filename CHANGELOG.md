@@ -6,30 +6,37 @@ One release for everything below; it includes the unreleased work after 0.0.103.
 
 ### Security
 - **Sign-in no longer attaches to an existing user by an address Sigma has not verified.** The server callback plugin, the Next.js handler and the Payload handler matched a user by email even when Sigma reported `email_verified` as false, then stored the address as verified. They now find the person by the linked Sigma account first, use an email only when `email_verified` is exactly `true`, follow Better Auth's account-linking settings (`enabled`, `disableImplicitLinking`, `requireLocalEmailVerified`), and never mark an unverified address verified. A person without a verified address gets a synthetic address and `emailVerified: false`. If linking is not allowed the callback returns 403 `ACCOUNT_NOT_LINKED`. Update your apps to this release.
-- Upgrade `@bsv/sdk` to the remediated releases for GHSA-5vmp-9hjc-rfwp (PR #8, Ty Everett) and test against both 2.5.0 and 4.3.0.
-- The token hook refuses an `Authorization: Basic` header that names a different client than the body's `client_id`, or that cannot be decoded. Before, a valid signature for the caller's own app could be paired with another signed app's client secret (PR #11).
+- Updates the BSV SDK past the versions named in PR #8 (Ty Everett).
+- The token hook refuses an `Authorization: Basic` header that names a different client than the body's `client_id`, or that cannot be decoded. The header is read exactly as Better Auth reads it (UTF-8, then one form value), so `+`, `%` and `&` in a client id can no longer make the two disagree. Before, a valid signature for the caller's own app could be paired with another signed app's client secret (PR #11).
+- A signed request is refused when the form carries a field, a repeated field or a value the signature did not cover. Before, a repeated field slipped past the text the signature was checked against.
 
 ### Fixed
-- The Payload callback now records the Sigma account, so a returning person is found by it. Without it, a person without a verified address would be created again on each sign-in. Existing users are unaffected; the record is written on their next sign-in.
+- The Payload callback now records the Sigma account, so a returning person is found by it. Without it, a person without a verified address would be created again on each sign-in. Existing users get the record on their next sign-in.
 - After a valid signature the hook no longer returns a copy of the request context, which overwrote changes earlier hooks made (a corrected resource address gave signed apps `invalid_target`) (PR #11).
-- The signature is verified over the exact bytes of the urlencoded form the library will read. A request naming two services now verifies when signed as sent (before it always failed, because the rebuilt text had `a,b`). The rebuilt text is still accepted when it carries the same field/value pairs, so existing signers need no change. A request with a repeated field or a value the signature did not cover is now refused; before, a repeated field slipped past the rebuilt text.
-- `CLAUDE.md` named the removed `SIGMA_MEMBER_PRIVATE_KEY`.
+- A request naming two services now verifies when signed as sent (before it always failed, because the rebuilt text had `a,b`). The rebuilt text is still accepted when it carries the same field/value pairs, so existing signers need no change.
+- A token request with no body (or no readable body) now answers 400 `invalid_request`. Before it was a 500.
+- Logs no longer carry user ids, emails, names, BAP ids, session-token fragments, request headers or request bodies.
+- Documentation and the Claude Code skills named the removed `SIGMA_MEMBER_PRIVATE_KEY` and `memberPubkey`; they now say `SIGMA_ACCOUNT_PRIVATE_KEY` and `accountPubkey`. The README's `createUser` example stored an unverified address as verified.
 
 ### Added
+- `resolveOAuthClientAuthentication` may return `"better-auth-client"` for an app that has a client secret or its own registered key set but no Bitcoin key and no owner. Better Auth then checks its credentials and the Bitcoin signature is not required. An app with a Bitcoin key or an owner can never have this mode, and the request must name only that client.
+- `additionalGrantTypes` names official grants (today `"client_credentials"`) to leave to Better Auth. Default none.
 - `syncProfileToUser` (default `true`, unchanged). `false` stops copying the selected identity's name and image onto `user` and skips the profile read (issue #9).
+- `email_verified` and `unverified_email` on `SigmaUserInfo`.
 - Peer ranges: `@bsv/sdk ^2.5.0 || ^4.3.0`, `bsv-bap ^0.1.23 || ^0.3.7`, `payload-auth ^0.6.0 || ^3.0.0`.
 
 ### Changed
-- Every development dependency is at its latest release: better-auth and @better-auth/oauth-provider 1.7.31, @bsv/sdk 4.3.0, bsv-bap 0.3.7, @neondatabase/serverless 1.2.2, @better-fetch/fetch 1.3.3, zod 4.6.7, biome 2.6.11, typescript 7.1.2, @types/bun 1.5.0, @types/node 26.6.12. Tests that use the TypeScript compiler API use `@typescript/typescript6`, because TypeScript 7 does not expose it. The `@better-auth/utils` reference test now checks the installed version against `@better-auth/core`'s peer range.
+- Host callbacks (`findUser`, `createUser`, `updateUser`) now receive the Sigma claims with `email` set only when Sigma verified it. An unverified address is under `unverified_email`. `SigmaUserInfo.email` is now optional in the types, so a callback that assumed a string needs a check.
+- Every development dependency is at its latest release: better-auth and @better-auth/oauth-provider 1.7.31, @bsv/sdk 4.3.0, bsv-bap 0.3.7, @neondatabase/serverless 1.2.2, @better-fetch/fetch 1.3.3, zod 4.6.7, biome 2.6.11, typescript 7.1.2, @types/bun 1.5.0, @types/node 26.6.12. Tests that use the TypeScript compiler API use `@typescript/typescript6`, because TypeScript 7 does not expose it.
+
+### Removed
+- `POST /sigma/store-consent-bap-id`. It only wrote a cache key nothing in the plugin or in sigma-auth read, and was deprecated since the identity choice moved to `organization.setActive()`. A caller now gets 404. The `cache` option stays in the type, unused and marked deprecated, so configurations still compile.
+- A stale `src/next/index.ts.rej` file.
 
 ### Notes for users
-- No existing call changes behaviour, except: a token request whose form repeats a field that was not signed, or whose Basic header names another client, is now refused.
-
-## Unreleased
-
-### Fixed
-- The token endpoint hook refuses a request whose `Authorization: Basic` header names a different client than the body's `client_id` (or cannot be decoded). Better Auth acts as the header's client, so a valid Bitcoin signature for one app could be paired with another signed app's client secret. A header that names the same client, or no header, behaves as before.
-- After a valid signature the hook no longer returns a copy of the request context. That copy replaced changes made by earlier hooks (for example a corrected resource address), so a signed app naming a service with a different slash spelling got `invalid_target`. The hook now returns nothing.
+- Apps that use the callbacks and relied on an unverified Sigma address matching an existing account will now get a new account or a 403. That is the fix.
+- A token request whose form repeats a field that was not signed, whose Basic header names another client, or whose `grant_type` is not `authorization_code` or `refresh_token` is refused (the last was already so).
+- Not changed, with reasons: the provider still reads the `profile` table with raw queries and fails closed on a missing column (issue #4: moving those reads behind an application-owned resolver needs a sigma-auth endpoint first); `syncProfileToUser` defaults to `true` so apps whose id_token `name` comes from `user.name` keep working.
 
 ## 0.0.103
 

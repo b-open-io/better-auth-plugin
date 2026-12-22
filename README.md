@@ -138,7 +138,7 @@ This is the standard setup for an app that authenticates users via Sigma Identit
 # .env.local
 NEXT_PUBLIC_SIGMA_CLIENT_ID=your-app-id
 NEXT_PUBLIC_SIGMA_AUTH_URL=https://auth.sigmaidentity.com
-SIGMA_MEMBER_PRIVATE_KEY=your-wif-private-key   # server-side only
+SIGMA_ACCOUNT_PRIVATE_KEY=your-wif-private-key   # server-side only
 ```
 
 Get your client ID and register your redirect URI at [sigmaidentity.com/developers](https://sigmaidentity.com/developers).
@@ -306,7 +306,7 @@ The client stays identical — `sigmaClient()` detects whether the auth server i
 
 ```typescript
 sigmaCallbackPlugin({
-  accountPrivateKey?: string;  // Default: SIGMA_MEMBER_PRIVATE_KEY env
+  accountPrivateKey?: string;  // Default: SIGMA_ACCOUNT_PRIVATE_KEY env
   clientId?: string;           // Default: NEXT_PUBLIC_SIGMA_CLIENT_ID env
   issuerUrl?: string;          // Default: NEXT_PUBLIC_SIGMA_AUTH_URL env
   callbackPath?: string;       // Default: "/auth/sigma/callback"
@@ -477,7 +477,7 @@ These fields are additive on top of the `oauth-provider` base table. Only needed
 | Column | Type | Description |
 |--------|------|-------------|
 | `ownerBapId` | `string` (optional) | BAP ID of the client owner |
-| `memberPubkey` | `string` (optional) | Public key used to verify `X-Auth-Token` on token exchange |
+| `accountPubkey` | `string` (optional) | Public key used to verify `X-Auth-Token` on token exchange |
 
 ---
 
@@ -521,10 +521,12 @@ export const POST = createBetterAuthCallbackHandler({
     return adapter.create({
       model: "user",
       data: {
-        email: sigmaUser.email,
+        // `email` is set only when Sigma verified it; otherwise it is undefined
+        // and the raw value is in `unverified_email`. Never store an unverified
+        // address as verified.
+        email: sigmaUser.email ?? `${sigmaUser.sub}@sigma.local`,
         name: sigmaUser.name,
-        emailVerified: true,
-        bapId: sigmaUser.bap_id,
+        emailVerified: Boolean(sigmaUser.email),
         role: "subscriber",
         createdAt: new Date(),
         updatedAt: new Date(),
@@ -533,6 +535,24 @@ export const POST = createBetterAuthCallbackHandler({
   },
 });
 ```
+
+### How the callbacks find the person
+
+`sigmaCallbackPlugin`, `createBetterAuthCallbackHandler` and
+`createPayloadCallbackHandler` find the user by the linked Sigma account first
+(`providerId: "sigma"`, `accountId` = Sigma's `sub`). An email is used only when
+Sigma returns `email_verified: true`, and a match by email is linked only when
+Better Auth's own account-linking settings allow it (`accountLinking.enabled`,
+`disableImplicitLinking`, and `requireLocalEmailVerified`, which defaults to
+true). Otherwise the callback answers 403 `ACCOUNT_NOT_LINKED`. An existing
+user's email is never changed, and an address Sigma did not verify is never
+stored as verified: a new person without a verified address gets a synthetic
+`<id>@sigma.local` address with `emailVerified: false`.
+
+Host callbacks (`findUser`, `createUser`, `updateUser`) receive a copy of the
+Sigma claims where `email` is present only when verified; an unverified address
+is under `unverified_email`. A callback that looks people up by `email` finds
+nobody for an unverified address instead of the wrong person.
 
 ### Error page utility
 
@@ -589,7 +609,7 @@ export const createAuth = (ctx: GenericCtx<DataModel>) =>
 Set environment variables in your Convex deployment:
 
 ```bash
-bunx convex env set SIGMA_MEMBER_PRIVATE_KEY "<your-wif-key>"
+bunx convex env set SIGMA_ACCOUNT_PRIVATE_KEY "<your-wif-key>"
 bunx convex env set NEXT_PUBLIC_SIGMA_CLIENT_ID "your-app-id"
 ```
 
@@ -635,7 +655,7 @@ interface PayloadCallbackConfig {
   configPromise: Promise<unknown>;   // required
   issuerUrl?: string;                // Default: NEXT_PUBLIC_SIGMA_AUTH_URL
   clientId?: string;                 // Default: NEXT_PUBLIC_SIGMA_CLIENT_ID
-  memberPrivateKey?: string;         // Default: SIGMA_MEMBER_PRIVATE_KEY
+  accountPrivateKey?: string;         // Default: SIGMA_ACCOUNT_PRIVATE_KEY
   callbackPath?: string;             // Default: "/auth/sigma/callback"
   usersCollection?: string;          // Default: "users"
   sessionsCollection?: string;       // Default: "sessions"
@@ -785,7 +805,13 @@ writes nothing to `user` and skips the profile read.
 
 Without this option every client of `POST /oauth2/token` (both `authorization_code` and `refresh_token`) must send a valid Bitcoin-signed `X-Auth-Token`. A server that also registers standard public OAuth clients (PKCE, no key) can classify them itself: return `"standard-public"` from `resolveOAuthClientAuthentication(clientId, client)` and the signature check is skipped for that client only; Better Auth still validates PKCE, the grant, redirect URI, scopes and tokens. Any other return value, a throw or a rejection keeps the signature requirement (a throw fails the request). The client must also be enabled, have `tokenEndpointAuthMethod: "none"`, no secret, no `accountPubkey` and no `ownerBapId`, whatever the resolver says. The signature is also kept whenever the request carries any other client authentication or names more than one client: an `Authorization` header of any scheme, `client_secret`, `client_assertion` or `client_assertion_type` (body, query or raw form), a `client_id` in the query or URL, or a repeated or differing `client_id` in the raw form. Better Auth acts as whichever of those it finds first, so only a request that names exactly the one client judged may skip the signature. The resolver receives a frozen copy of the row, is called on every request and must decide from the server's own record of how the client registered, never from request metadata.
 
-The provider plugin intercepts `POST /oauth2/token` to validate the Bitcoin-signed `X-Auth-Token` header — verifying the signature pubkey matches the `memberPubkey` registered for the OAuth client — and to update the user's name and avatar from their selected BAP profile once the token exchange succeeds.
+A second mode, `"better-auth-client"`, is for an app that has a client secret or its own registered key set (a token endpoint method other than `"none"`) but no Bitcoin key: it can never produce a signature, so without this mode it could never get a token. The signature check is skipped and Better Auth checks the client's own credentials. The client must be enabled and have no `accountPubkey` and no `ownerBapId`, whatever the resolver says, so an app with a Bitcoin key or an owner can never have it. The request must name only that client in the body, the raw form, a Basic header (decoded as Better Auth decodes it) and a `client_assertion`'s `iss`/`sub`; otherwise the signature is required.
+
+### `additionalGrantTypes`
+
+The token hook accepts `authorization_code` and `refresh_token` and refuses every other `grant_type`. To leave another official grant to Better Auth, name it on the plugin: `sigmaProvider({ additionalGrantTypes: ["client_credentials"] })`. The client still has to authenticate (a Bitcoin signature, or a mode above), and the grant still has to be enabled in the OAuth provider and on the client.
+
+The provider plugin intercepts `POST /oauth2/token` to validate the Bitcoin-signed `X-Auth-Token` header — verifying the signature pubkey matches the `accountPubkey` registered for the OAuth client — and, unless `syncProfileToUser` is `false`, to update the user's name and avatar from their selected BAP profile once the token exchange succeeds.
 
 ---
 
@@ -802,7 +828,9 @@ interface SigmaUserInfo {
   given_name?: string;
   family_name?: string;
   picture?: string;
-  email?: string;
+  email?: string;           // as Sigma reported it (verified or not) in the token response
+  email_verified?: boolean; // only a strict true makes `email` an identifier
+  unverified_email?: string; // set only on the copy host callbacks receive
   pubkey: string;           // Bitcoin public key
   bap_id?: string;          // BAP identity ID
   bap?: BAPProfile;         // Full BAP profile
@@ -881,11 +909,11 @@ This is a Better Auth configuration requirement.
 
 Register every domain you deploy to — including Vercel preview URLs — as an allowed redirect URI in your Sigma OAuth client settings.
 
-### `SIGMA_MEMBER_PRIVATE_KEY` mismatch
+### `SIGMA_ACCOUNT_PRIVATE_KEY` mismatch
 
-The WIF key in your environment must correspond to the public key registered as `memberPubkey` on your OAuth client record. If they differ, the signature verification step will reject every token exchange with `invalid_client`.
+The WIF key in your environment must correspond to the public key registered as `accountPubkey` on your OAuth client record. If they differ, the signature verification step will reject every token exchange with `invalid_client`.
 
-To verify: derive the public key from your WIF using `@bsv/sdk`, then compare it to the `memberPubkey` in your database.
+To verify: derive the public key from your WIF using `@bsv/sdk`, then compare it to the `accountPubkey` in your database.
 
 ### `Missing id_token in token response`
 

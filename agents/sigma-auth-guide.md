@@ -100,7 +100,7 @@ bun add @sigma-auth/better-auth-plugin
 ```bash
 # Required
 NEXT_PUBLIC_SIGMA_CLIENT_ID=your-app
-SIGMA_MEMBER_PRIVATE_KEY=your-member-wif  # Server-side only
+SIGMA_ACCOUNT_PRIVATE_KEY=your-member-wif  # Server-side only
 
 # Optional (defaults to production)
 NEXT_PUBLIC_SIGMA_AUTH_URL=https://auth.sigmaidentity.com
@@ -514,7 +514,7 @@ seq 1 50 | xargs -I{} -n1 -P10 curl -s -o /dev/null -w '%{http_code}\n' \
 ### "Platform Not Registered"
 Your `NEXT_PUBLIC_SIGMA_CLIENT_ID` is not registered. Contact Sigma team to register OAuth client.
 
-### "Missing SIGMA_MEMBER_PRIVATE_KEY"
+### "Missing SIGMA_ACCOUNT_PRIVATE_KEY"
 Server-side token exchange requires member private key in WIF format.
 
 ### "Invalid state parameter"
