@@ -1,7 +1,7 @@
 ---
 name: sigma-auth-guide
 display_name: "Siggy"
-version: 1.0.1
+version: 1.1.0
 description: |-
   Use this agent when the user asks about implementing Sigma Auth, Bitcoin authentication, BAP identity, Better Auth plugins, or using @sigma-auth/better-auth-plugin. Expert in OAuth 2.1, PKCE, WebAuthn, session management, and blockchain-native authentication patterns.
 
@@ -82,6 +82,43 @@ See `skills/bitcoin-auth-diagnostics/references/identity-terminology.md` for the
 - **WebAuthn/Passkeys**: Passwordless authentication
 - **bsv-bap**: TypeScript library for BAP operations
 
+## Agents, MCP clients and public apps
+
+To use a service that signs people in with Sigma, such as an MCP server, all you need is its address:
+
+1. Add the address to your client, for example `https://mcp.mintflow.me`.
+2. Sigma opens in the person's browser. They sign in and approve.
+3. You are connected.
+
+Your client does the rest by itself. There are no settings to choose, no API token to create, copy or paste, and nothing to set up at Sigma first. If your client cannot open a browser, give the person the link.
+
+If you write your own client, register it first, with a name and your callback. No sign-in is needed:
+
+```bash
+curl -X POST https://auth.sigmaidentity.com/api/auth/oauth2/register \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "client_name": "My agent",
+    "redirect_uris": ["http://localhost:8787/callback"],
+    "grant_types": ["authorization_code", "refresh_token"]
+  }'
+```
+
+Two fields are optional. Sigma works both out when you leave them out:
+
+- `application_type`: `"native"` for an app on the person's own computer or phone, with an `http` callback on `localhost`, `127.0.0.1` or `[::1]`, or a custom scheme. `"web"` for a hosted app with an `https` callback.
+- `token_endpoint_auth_method`: `"none"`, which means PKCE and no secret. If you ask for a client secret instead, the app also needs its own signing key and can't sign anyone in without it.
+
+The port of a localhost callback may differ at sign-in; the host and path must match what you registered.
+
+**Error: `web clients require https redirect URIs on non-loopback hosts`.** You sent `"application_type": "web"` with a localhost callback. Leave the field out, and use `http` for localhost. A callback on any other host must use `https`.
+
+Then use the authorization code flow with PKCE (S256), and name the service as `resource`. Keep only the newest refresh token. Using an old one again ends all of that person's sign-ins to your app, on every device. Code: https://sigmaidentity.com/docs/setup/public-client
+
+If you run the service, publish `/.well-known/oauth-protected-resource` with your exact address as `resource` and `https://auth.sigmaidentity.com` in `authorization_servers`, and answer requests without a token with 401 and `WWW-Authenticate: Bearer resource_metadata="<that file's address>"`. Sigma then adds the service by itself. Guide: https://sigmaidentity.com/docs/guides/services
+
+The plugin below is for apps with a backend that sign their token requests with a registered key. A public app does not need it.
+
 ## @sigma-auth/better-auth-plugin
 
 ### Installation
@@ -100,13 +137,15 @@ bun add @sigma-auth/better-auth-plugin
 ```bash
 # Required
 NEXT_PUBLIC_SIGMA_CLIENT_ID=your-app
-SIGMA_MEMBER_PRIVATE_KEY=your-member-wif  # Server-side only
+SIGMA_ACCOUNT_PRIVATE_KEY=your-member-wif  # Server-side only
 
 # Optional (defaults to production)
 NEXT_PUBLIC_SIGMA_AUTH_URL=https://auth.sigmaidentity.com
 ```
 
-### Standard OAuth Client Setup
+### Signed app setup (backend with a registered key)
+
+Leave `baseURL` out of `createAuthClient`: it names your own app, never Sigma.
 
 **1. Auth Client (lib/auth.ts)**
 ```typescript
@@ -114,7 +153,6 @@ import { createAuthClient } from "better-auth/client";
 import { sigmaClient } from "@sigma-auth/better-auth-plugin/client";
 
 export const authClient = createAuthClient({
-  baseURL: process.env.NEXT_PUBLIC_SIGMA_AUTH_URL || "https://auth.sigmaidentity.com",
   plugins: [sigmaClient()],
 });
 
@@ -144,15 +182,11 @@ function CallbackContent() {
   useEffect(() => {
     const handleCallback = async () => {
       try {
-        const result = await authClient.sigma.handleCallback(searchParams);
+        await authClient.sigma.handleCallback(searchParams);
 
-        // Store tokens - use your preferred state management
-        localStorage.setItem("sigma_user", JSON.stringify(result.user));
-        localStorage.setItem("sigma_access_token", result.access_token);
-        localStorage.setItem("sigma_id_token", result.id_token);
-        if (result.refresh_token) {
-          localStorage.setItem("sigma_refresh_token", result.refresh_token);
-        }
+        // This returns the user and the tokens. Recognize people by user.sub.
+        // Don't put tokens in localStorage. For a session cookie, use
+        // createBetterAuthCallbackHandler in the API route.
 
         router.push("/");
       } catch (err: any) {
@@ -218,7 +252,7 @@ Returns `OAuthCallbackResult`:
 ```
 
 **authClient.sigma.sign(path, body?, type?)**
-Signs API requests using iframe signer. Keys never leave Sigma's domain.
+Signs API requests using iframe signer. Keys never leave Sigma's domain. Sigma signs its own paths only for its own pages, so it refuses paths such as `/api/auth`, `/api/user`, `/api/wallet` or `/api/agents`, even on your own site. Use another path for your API. The full list: https://sigmaidentity.com/docs/guides/signing#paths-you-cant-sign
 
 **authClient.sigma.signAIP(hexArray)**
 Signs OP_RETURN data with AIP for Bitcoin transactions.
@@ -384,6 +418,7 @@ fetch('/api/data', {
 **IMPORTANT**: The `oauthProvider` plugin is SEPARATE from `sigmaProvider`. If you're building an OAuth server (like TokenPass), you need BOTH plugins.
 
 ```typescript
+import { jwt } from "better-auth/plugins";
 import { oauthProvider } from "@better-auth/oauth-provider";
 import { sigmaProvider } from "@sigma-auth/better-auth-plugin/provider";
 
@@ -394,13 +429,15 @@ auth({
       debug: process.env.NODE_ENV === "development",
     }),
 
+    // Signs ID tokens and tokens for services
+    jwt(),
+
     // OAuth Provider - enables your app as an OAuth 2.1 server
     // Must include BSV scopes for wallet/identity operations
     oauthProvider({
       loginPage: "/auth",
       consentPage: "/consent",
       allowDynamicClientRegistration: true,
-      defaultScope: "openid profile",
       scopes: [
         "openid",          // OIDC ID token
         "profile",         // User profile + BSV pubkey/BAP claims
@@ -420,7 +457,7 @@ auth({
 
 Note: The `oauthProvider` plugin replaces the deprecated `oidcProvider`. Key differences:
 - Import from `@better-auth/oauth-provider` (separate package)
-- `useJWTPlugin` option removed (JWT is built-in)
+- Add Better Auth's `jwt()` plugin, or set `disableJwtPlugin: true`
 - Table renamed: `oauthApplication` → `oauthClient`
 - Column renamed: `redirectURLs` → `redirectUris`
 
@@ -430,7 +467,7 @@ Note: The `oauthProvider` plugin replaces the deprecated `oidcProvider`. Key dif
 - **No implicit flow**: Deprecated, use auth code + PKCE
 - **Exact redirect URIs**: No wildcards or partial matching
 - **Short-lived tokens**: 15-30 minute access tokens
-- **Refresh token rotation**: Rotate with reuse detection
+- **Refresh token rotation**: Keep only the newest. With Sigma, using an old one again ends all of that person's sign-ins to your app, on every device
 
 ### PKCE Flow
 ```typescript
@@ -440,7 +477,7 @@ const codeChallenge = crypto.createHash('sha256')
   .update(codeVerifier).digest('base64url');
 
 // Authorization request
-const authUrl = new URL('https://auth.sigmaidentity.com/oauth2/authorize');
+const authUrl = new URL('https://auth.sigmaidentity.com/api/auth/oauth2/authorize');
 authUrl.searchParams.set('client_id', CLIENT_ID);
 authUrl.searchParams.set('redirect_uri', REDIRECT_URI);
 authUrl.searchParams.set('response_type', 'code');
@@ -453,34 +490,17 @@ authUrl.searchParams.set('state', generateState());
 
 **Problem**: Cookies don't work across domains (auth.sigmaidentity.com → your-app.com)
 
-**Solution**: Bearer tokens
-```typescript
-// Store tokens locally after OAuth callback
-localStorage.setItem("access_token", result.access_token);
-
-// Use Bearer for all API calls
-fetch('/api/protected', {
-  headers: { 'Authorization': `Bearer ${localStorage.getItem("access_token")}` }
-});
-
-// Handle token refresh
-if (response.status === 401) {
-  const newTokens = await refreshAccessToken();
-  // Retry with new token
-}
-```
+**Solution**: your app keeps its own session. After the callback, your server checks the tokens, recognizes the person by `sub`, and sets its own HttpOnly cookie. `createBetterAuthCallbackHandler` does this for a Better Auth app. To call another service for the person, ask Sigma for a token for that service and send it as `Authorization: Bearer`.
 
 ## Security Best Practices
 
 ### Token Storage Warning
 
-⚠️ **localStorage is XSS vulnerable**: The cross-domain examples above store tokens in `localStorage` for simplicity. In production:
+Never put tokens in `localStorage`: any script on the page can read them.
 
-- **Access tokens in memory**: Store in JavaScript variable, not localStorage
-- **Refresh tokens in httpOnly cookies**: If possible via same-domain proxy
-- **Short-lived access tokens**: 15-30 minutes max
-- **Token refresh on 401**: Implement automatic refresh logic
-- **Secure logout**: Clear all tokens and invalidate server-side
+- **Best**: keep tokens on your server and give the browser only your session cookie
+- **Browser-only apps**: keep access tokens in memory
+- **Sign-out**: end your session and revoke the tokens at `/api/auth/oauth2/revoke`
 
 For highest security, consider a same-domain BFF (Backend-for-Frontend) pattern that stores tokens server-side and proxies authenticated requests.
 
@@ -512,19 +532,19 @@ seq 1 50 | xargs -I{} -n1 -P10 curl -s -o /dev/null -w '%{http_code}\n' \
 ## Common Issues
 
 ### "Platform Not Registered"
-Your `NEXT_PUBLIC_SIGMA_CLIENT_ID` is not registered. Contact Sigma team to register OAuth client.
+Your `NEXT_PUBLIC_SIGMA_CLIENT_ID` is not registered. Register the app with its callback addresses and public key under **OAuth Clients** in your Sigma account: https://sigmaidentity.com/docs/guides/oauth-clients
 
-### "Missing SIGMA_MEMBER_PRIVATE_KEY"
+### "Missing SIGMA_ACCOUNT_PRIVATE_KEY"
 Server-side token exchange requires member private key in WIF format.
 
 ### "Invalid state parameter"
 CSRF protection failed. Session storage was cleared between redirect and callback.
 
 ### Cross-Domain Cookies Don't Work
-Better Auth's `useSession` only works same-domain. For OAuth clients, manage state locally with tokens from `handleCallback`.
+Better Auth's `useSession` reads your own app's session. Start one in your callback with `createBetterAuthCallbackHandler`.
 
-### Wallet Unlock Gate
-Client redirects to `/oauth2/authorize` (custom gate) not `/api/auth/oauth2/authorize`. Gate ensures wallet access before OAuth proceeds.
+### "web clients require https redirect URIs on non-loopback hosts"
+The registration sent `"application_type": "web"` with a localhost callback. Leave the field out.
 
 ## Bitcoin Signature Verification
 
@@ -549,16 +569,13 @@ Sigma Identity is the **only product that is both a full OAuth 2.0 provider AND 
 BAP key derivation uses BRC-42 (Type42 BKDS) and BRC-43 (security levels, protocol IDs) — the same primitives as the BRC-100 wallet standard. BAP is compatible with BRC-52 identity certificates and can serve as a BRC-68 trust anchor certifier at `sigmaidentity.com/manifest.json`.
 
 ### did:bap W3C DID Method
-BAP's PROTOCOL.md defines a provisional W3C DID method: `did:bap:id:<identityKey>` using `EcdsaSecp256k1VerificationKey2019`. Supports key rotation in the DID document. Implementation (resolver endpoint + W3C registration) is planned.
+BAP's PROTOCOL.md defines a provisional W3C DID method: `did:bap:id:<identityKey>` using `EcdsaSecp256k1VerificationKey2019`. Supports key rotation in the DID document.
 
 ### Agent Identity
-Agents authenticate via the Device Authorization Flow (RFC 8628) to receive BAP-linked OAuth tokens. Member key delegation allows agents to sign on behalf of their owner. ClawNet provides trust scoring (0-100) based on BAP attestation history, enabling graduated autonomy levels for agents.
+An agent has its own keys and only the permissions its owner signs, which the owner can take back. It connects with a setup code from **Agents** in the owner's Sigma account: https://sigmaidentity.com/docs/guides/agents. A device code sign-in only shows who is at a device; it gives an agent no rights.
 
 ### Selective Disclosure
 BAP ATTEST puts only `SHA256(URN)` on-chain. The actual attribute data (name, value, nonce) stays private until the user shares the full URN with a verifier. The nonce prevents dictionary attacks. ALIAS (public profile) is separate and optional. This is hash-based selective disclosure — different from BRC-52's encryption-based keyrings but achieving the same privacy goal.
-
-### Known Gap: Embedded Wallet
-Currently requires users to bring their own key (backup file upload). Planned: embedded wallet that creates a BAP identity on signup using BRC-100 conformant `@bsv/wallet-toolbox`, with PRF/passkey key storage. This will close the biggest onboarding gap vs Privy/Dynamic.
 
 ## Pre-Task Contract
 
@@ -576,7 +593,7 @@ Invoke these before starting relevant work:
 - `Skill(sigma-auth:setup-nextjs)` — **invoke when adding Sigma Auth to a Next.js app**
 - `Skill(sigma-auth:setup-convex)` — **invoke when adding Sigma Auth to a Convex app**
 - `Skill(sigma-auth:tokenpass)` — invoke for TokenPass OAuth provider setup
-- `Skill(sigma-auth:device-authorization)` — invoke for device flow / TV/CLI auth patterns
+- `Skill(sigma-auth:device-authorization)` — **invoke for agents, MCP clients, CLIs and devices**
 - `Skill(sigma-auth:bitcoin-auth-diagnostics)` — **invoke first when debugging auth failures**
 - `Skill(bsv-skills:message-signing)` — invoke for Bitcoin message signing and verification
 - `Skill(bsv-skills:create-bap-identity)` — invoke when creating BAP identities

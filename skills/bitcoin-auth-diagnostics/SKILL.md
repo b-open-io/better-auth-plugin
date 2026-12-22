@@ -266,19 +266,18 @@ When working with Sigma Auth (auth.sigmaidentity.com), common patterns:
 
 **Better Auth / Sigma Plugin issues** (403 on token exchange, CSRF/trustedOrigins, callback URL mismatches) are covered in `references/common-issues.md` under "Better Auth / Sigma Plugin Issues".
 
-**Token verification endpoint:**
-```typescript
-// POST /api/auth/token-for-endpoint
-// Body: { authToken: "...", requestBody: "..." }
+**Check a token in your own server.** Use `bitcoin-auth`; no call to Sigma is needed. The path and body must be the ones the sender signed:
 
-// Server parses and verifies:
+```typescript
+import { parseAuthToken, verifyAuthToken } from "bitcoin-auth";
+
 const parsed = parseAuthToken(authToken);
-const authPayload = {
-  requestPath: "/api/auth/token-for-endpoint",
+const isValid = verifyAuthToken(authToken, {
+  requestPath: "/api/orders", // the path of your own endpoint
   timestamp: new Date().toISOString(),
-  body: requestBody
-};
-const isValid = verifyAuthToken(authToken, authPayload);
+  body: rawBody, // the exact bytes received, or leave out
+});
+// Then check that parsed.pubkey is a key you know.
 ```
 
 **Wallet connect flow:**

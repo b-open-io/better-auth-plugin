@@ -246,51 +246,25 @@ const bodyToSend = JSON.stringify(JSON.parse(body)); // Different!
 
 ## Integration Issues
 
-### Issue: Sigma Auth integration failures
+### Issue: `/api/auth/token-for-endpoint` refuses a token
 
-**Symptoms:**
-- Token verification fails at `/api/auth/token-for-endpoint`
-- "Invalid token format" error from Sigma Auth
+The endpoint checks a Bitcoin-signed token for another address. It does not sign anyone in.
 
 **Root Causes:**
-1. Wrong requestPath (should be `/api/auth/token-for-endpoint`)
-2. Body not included when required
-3. Request body format incorrect
-
-**Diagnosis:**
-```typescript
-// Check request structure
-console.log("Endpoint:", "/api/auth/token-for-endpoint");
-console.log("Method:", "POST");
-console.log("Body structure:", {
-  authToken: "...",
-  requestBody: "..." // Optional
-});
-```
-
-**Solutions:**
-- Use exact requestPath: `/api/auth/token-for-endpoint`
-- Include requestBody in POST body if token was signed with body
-- Format body as `{ authToken: "...", requestBody: "..." }`
+1. `requestPath` is not the path that was signed. It is the path of the endpoint the token is for, not `/api/auth/token-for-endpoint`.
+2. The token was signed with a body, and the body is missing or has changed.
+3. Wrong field names. The fields are `token`, `requestPath` and, if one was signed, `body` as a string.
 
 **Example:**
 ```typescript
-// Generate token
-const requestBody = JSON.stringify({ action: 'test' });
-const token = getAuthToken({
-  privateKeyWif,
-  requestPath: "/api/auth/token-for-endpoint",
-  body: requestBody
-});
+const body = JSON.stringify({ action: "test" });
+const requestPath = "/api/orders";
+const token = getAuthToken({ privateKeyWif, requestPath, body });
 
-// Send to Sigma Auth
 const response = await fetch("https://auth.sigmaidentity.com/api/auth/token-for-endpoint", {
   method: "POST",
   headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({
-    authToken: token,
-    requestBody: requestBody
-  })
+  body: JSON.stringify({ token, requestPath, body }),
 });
 ```
 

@@ -160,7 +160,6 @@ import { createAuthClient } from "better-auth/client";
 import { sigmaClient } from "@sigma-auth/better-auth-plugin/client";
 
 export const authClient = createAuthClient({
-  baseURL: "https://auth.sigmaidentity.com",
   plugins: [
     sigmaClient({
       preferLocal: true,  // Auto-detect local TokenPass
@@ -179,6 +178,8 @@ const authToken = await authClient.sigma.sign("/api/endpoint", { data: "value" }
 const encrypted = await authClient.sigma.encrypt("secret", friendBapId);
 const decrypted = await authClient.sigma.decrypt(encrypted, friendBapId);
 ```
+
+Sigma signs its own paths only for its own pages, so it refuses paths such as `/api/auth`, `/api/user`, `/api/wallet` or `/api/agents`, even on your own site. Use another path for your API. The full list: https://sigmaidentity.com/docs/guides/signing#paths-you-cant-sign
 
 The client automatically:
 - Probes for local TokenPass server on `localhost:21000`

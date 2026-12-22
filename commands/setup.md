@@ -16,6 +16,8 @@ Based on the argument provided (or default to nextjs):
 2. **payload**: Setup with Payload CMS integration
 3. **generic**: Show generic OAuth client setup
 
+This sets up a **signed app**: it has a backend and a registered signing key. A browser app, CLI, agent or MCP client needs no key: use [public apps](https://sigmaidentity.com/docs/setup/public-client). That is also what **generic** means above.
+
 ## Next.js Setup (Default)
 
 ### 1. Install Dependencies
@@ -30,7 +32,7 @@ Create `.env.local`:
 
 ```bash
 NEXT_PUBLIC_SIGMA_CLIENT_ID=your-app-name
-SIGMA_MEMBER_PRIVATE_KEY=your-member-wif-key
+SIGMA_ACCOUNT_PRIVATE_KEY=your-member-wif-key
 NEXT_PUBLIC_SIGMA_AUTH_URL=https://auth.sigmaidentity.com
 ```
 
@@ -43,7 +45,6 @@ import { createAuthClient } from "better-auth/client";
 import { sigmaClient } from "@sigma-auth/better-auth-plugin/client";
 
 export const authClient = createAuthClient({
-  baseURL: process.env.NEXT_PUBLIC_SIGMA_AUTH_URL!,
   plugins: [sigmaClient()],
 });
 
@@ -79,9 +80,10 @@ function CallbackContent() {
   useEffect(() => {
     const handleCallback = async () => {
       try {
-        const result = await authClient.sigma.handleCallback(searchParams);
-        localStorage.setItem("sigma_user", JSON.stringify(result.user));
-        localStorage.setItem("sigma_access_token", result.access_token);
+        // This returns the user and the tokens. Recognize people by user.sub.
+        // Don't put tokens in localStorage. For a session cookie, use
+        // createBetterAuthCallbackHandler in the API route.
+        await authClient.sigma.handleCallback(searchParams);
         router.push("/");
       } catch (err: any) {
         setError(err.message || "Authentication failed");
@@ -160,7 +162,7 @@ export const POST = createPayloadCallbackHandler({
 3. User authenticates with Bitcoin wallet
 4. Callback with authorization code
 5. Exchange code for tokens (server-side)
-6. Store user data locally (cross-domain cookies don't work)
+6. Start your app's own session. Sigma's cookies don't work on your domain
 
 ## OAuth Provider Setup (Running Your Own Auth Server)
 
@@ -179,6 +181,7 @@ import { oauthProvider } from "@better-auth/oauth-provider";
 import { sigmaProvider } from "@sigma-auth/better-auth-plugin/provider";
 import { betterAuth } from "better-auth";
 import { nextCookies } from "better-auth/next-js";
+import { jwt } from "better-auth/plugins";
 
 export const auth = betterAuth({
   database: getDatabase(), // Your database connection
@@ -191,12 +194,14 @@ export const auth = betterAuth({
       debug: process.env.NODE_ENV === "development",
     }),
 
+    // Signs ID tokens and tokens for services
+    jwt(),
+
     // OAuth Provider - enables your app as an OAuth 2.1 server
     oauthProvider({
       loginPage: "/auth",
       consentPage: "/consent",
       allowDynamicClientRegistration: true,
-      defaultScope: "openid profile",
       scopes: [
         "openid",          // OIDC ID token
         "profile",         // User profile + BSV pubkey/BAP claims
@@ -241,7 +246,7 @@ It means you're missing the `oauthProvider` plugin. The `oauthProvider` is requi
 
 ## Key Concepts
 
-- **Cross-Domain**: Better Auth's `useSession` only works same-domain. Manage state with tokens.
+- **Cross-Domain**: Better Auth's `useSession` reads your own app's session, never Sigma's.
 - **PKCE**: Automatically handled by the client plugin
 - **BAP Identity**: Available in `result.user.bap` after authentication
 - **Provider vs Client**: `sigmaProvider` = run your own auth server; `sigmaClient` = authenticate against Sigma Identity

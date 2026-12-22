@@ -15,6 +15,8 @@ Guide for integrating Sigma Auth (Bitcoin-native authentication) into a Next.js 
 - Implementing OAuth flow with auth.sigmaidentity.com
 - Integrating BAP (Bitcoin Attestation Protocol) identity
 
+This sets up a signed app: it has a backend and a registered signing key. For a browser app, CLI, agent or MCP client with no key, use [public apps](https://sigmaidentity.com/docs/setup/public-client) or the `device-authorization` skill.
+
 ## Scripts
 
 ### detect.ts - Project Analysis
@@ -95,7 +97,7 @@ NEXT_PUBLIC_SIGMA_CLIENT_ID=your-app-name
 NEXT_PUBLIC_SIGMA_AUTH_URL=https://auth.sigmaidentity.com
 
 # Private variables (server-only)
-SIGMA_MEMBER_PRIVATE_KEY=your-member-wif-key
+SIGMA_ACCOUNT_PRIVATE_KEY=your-member-wif-key
 
 # Optional (needed behind proxies for correct redirect_uri)
 NEXT_PUBLIC_APP_URL=http://localhost:3000
@@ -108,7 +110,6 @@ import { createAuthClient } from "better-auth/react";
 import { sigmaClient } from "@sigma-auth/better-auth-plugin/client";
 
 export const authClient = createAuthClient({
-  baseURL: "/api/auth", // default; points to your app's API routes
   plugins: [sigmaClient()],
 });
 
@@ -134,7 +135,7 @@ This page handles the OAuth redirect and stores tokens locally.
 
 ```typescript
 const result = await authClient.sigma.handleCallback(searchParams);
-// result contains { access_token, user, ... } - store manually
+// result contains { access_token, user, ... }. Keep tokens out of localStorage
 ```
 
 #### 5. Sign-In Component
@@ -167,7 +168,7 @@ If you're using **Convex**, follow `setup-convex` for the exact wiring.
 ```bash
 NEXT_PUBLIC_SIGMA_CLIENT_ID=your-app-name
 NEXT_PUBLIC_SIGMA_AUTH_URL=https://auth.sigmaidentity.com
-SIGMA_MEMBER_PRIVATE_KEY=your-member-wif-key
+SIGMA_ACCOUNT_PRIVATE_KEY=your-member-wif-key
 ```
 
 #### 2. Server Configuration (`lib/auth.ts`)
@@ -183,7 +184,7 @@ export const auth = betterAuth({
     sigmaCallbackPlugin({
       // Optional overrides (defaults to env vars)
       // clientId: process.env.NEXT_PUBLIC_SIGMA_CLIENT_ID,
-      // memberPrivateKey: process.env.SIGMA_MEMBER_PRIVATE_KEY,
+      // accountPrivateKey: process.env.SIGMA_ACCOUNT_PRIVATE_KEY,
     })
   ],
   // ... other config (database, etc.)
@@ -208,7 +209,6 @@ import { createAuthClient } from "better-auth/react";
 import { sigmaClient } from "@sigma-auth/better-auth-plugin/client";
 
 export const authClient = createAuthClient({
-  baseURL: "/api/auth",
   plugins: [sigmaClient()],
 });
 
@@ -267,7 +267,7 @@ bun run scripts/validate-env.ts
 Required variables:
 - `NEXT_PUBLIC_SIGMA_CLIENT_ID` - Your app's client ID registered with Sigma
 - `NEXT_PUBLIC_SIGMA_AUTH_URL` - The Sigma auth server URL (e.g. `https://auth.sigmaidentity.com`)
-- `SIGMA_MEMBER_PRIVATE_KEY` - Server-only WIF key for signing token exchange requests
+- `SIGMA_ACCOUNT_PRIVATE_KEY` - Server-only WIF key for signing token exchange requests
 
 ### Callback URL Mismatch
 
@@ -284,18 +284,10 @@ Required variables:
 
 **Symptom**: Sign-in button does nothing, or token exchange POSTs go to the wrong URL.
 
-**Root Cause**: The `baseURL` in `createAuthClient()` must point to your own app's API routes, not the Sigma auth server.
+**Root Cause**: `baseURL` in `createAuthClient()` names your own app, not the Sigma auth server. Leave it out when your app serves its own auth routes. A path alone, such as `/api/auth`, throws "Invalid base URL".
 
 ```typescript
-// Mode A: Points to YOUR app's API routes
 export const authClient = createAuthClient({
-  baseURL: "/api/auth", // Relative to your app
-  plugins: [sigmaClient()],
-});
-
-// Mode B: Same pattern - YOUR app serves Better Auth
-export const authClient = createAuthClient({
-  baseURL: "/api/auth", // Relative to your app
   plugins: [sigmaClient()],
 });
 ```
@@ -307,29 +299,29 @@ export const authClient = createAuthClient({
 **Root Cause**: The auth server's `@better-auth/oauth-provider` requires either `code_verifier` (PKCE) or `client_secret` for the authorization_code grant. The sigma plugin uses PKCE, storing `code_verifier` in sessionStorage during `signIn.sigma()` and reading it back in `handleCallback()`. If the verifier is missing from the token exchange, this error occurs.
 
 **Common causes:**
-1. **Cross-domain detection failure** (fixed in v0.0.74): Plugin v0.0.73 used `String.includes()` which incorrectly matched subdomains (`"auth.sigmaidentity.com".includes("sigmaidentity.com")` = true). This made the plugin think it was same-domain when it was cross-domain, causing it to use `$fetch` instead of the local API proxy.
+1. **Old plugin version**: update to the latest `@sigma-auth/better-auth-plugin`.
 2. **Mode B baseURL remnant**: If `createAuthClient({ baseURL: 'https://auth.sigmaidentity.com' })` is set (Mode B pattern), Better Auth's `$fetch` calls go to the auth server. While this doesn't directly affect PKCE (handleCallback uses native `fetch` for cross-domain), it can cause other issues.
 3. **sessionStorage cleared**: The code_verifier is stored in sessionStorage which is per-origin and per-tab. If the sign-in opens in a different tab or the session is cleared, the verifier is lost.
 
-**Fix**: Ensure plugin is v0.0.74+, remove any `baseURL` pointing to the auth server, and verify the callback handler logs show `hasCodeVerifier: true`.
+**Fix**: Update the plugin, remove any `baseURL` pointing to the auth server, and verify the callback handler logs show `hasCodeVerifier: true`.
 
 ### Migrating from Mode B to Mode A
 
 **Symptom**: Various auth failures after switching from same-domain (Mode B) to cross-domain (Mode A) OAuth.
 
 **Common leftover issues:**
-1. **`baseURL` still pointing to auth server**: In Mode A, either omit `baseURL` (defaults to current origin) or set it to your app's own API path (e.g., `/api/auth`). Never point it to the auth server for Mode A.
+1. **`baseURL` still pointing to auth server**: Leave `baseURL` out; it defaults to the current origin. Never point it at the auth server.
 2. **Missing API route**: Mode A requires `app/api/auth/sigma/callback/route.ts` with `createCallbackHandler()`. Mode B uses Better Auth's built-in routing.
 3. **Catch-all route conflict**: If you had `app/api/auth/[...all]/route.ts` for Mode B, it may conflict with the explicit `app/api/auth/sigma/callback/route.ts` in Mode A. Remove the catch-all or ensure the explicit route takes precedence.
 4. **`signOut()` calling auth server**: `authClient.signOut()` uses the `baseURL`. In Mode A, this should go to your app (or be handled locally), not the auth server.
 
 **Checklist for Mode B to Mode A migration:**
-- [ ] Remove `baseURL` from `createAuthClient()` (or set to own app URL)
+- [ ] Remove `baseURL` from `createAuthClient()`
 - [ ] Add `app/api/auth/sigma/callback/route.ts` with `createCallbackHandler()`
 - [ ] Remove `app/api/auth/[...all]/route.ts` (if it was for Mode B)
 - [ ] Remove server-side `betterAuth()` config and `sigmaCallbackPlugin` (not needed in Mode A)
 - [ ] Update sign-out to clear local state only (no server session to invalidate in Mode A)
-- [ ] Verify `NEXT_PUBLIC_SIGMA_CLIENT_ID` and `SIGMA_MEMBER_PRIVATE_KEY` env vars are set
+- [ ] Verify `NEXT_PUBLIC_SIGMA_CLIENT_ID` and `SIGMA_ACCOUNT_PRIVATE_KEY` env vars are set
 
 ### Plugin Version Pinning
 
@@ -337,14 +329,10 @@ export const authClient = createAuthClient({
 
 **Root Cause**: Bun's lockfile or cache may resolve to an older version, especially with caret (`^`) ranges.
 
-**Fix**: Pin the exact version in package.json (no caret):
-```json
-"@sigma-auth/better-auth-plugin": "0.0.74"
-```
+**Fix**: Install the latest version and commit the lockfile:
 
-Then run:
 ```bash
-bun add @sigma-auth/better-auth-plugin@0.0.74
+bun add @sigma-auth/better-auth-plugin@latest
 ```
 
 Verify with:
@@ -362,10 +350,10 @@ cat node_modules/@sigma-auth/better-auth-plugin/package.json | grep version
 
 ## Security Considerations
 
-- **Environment Variables**: Never expose `SIGMA_MEMBER_PRIVATE_KEY` to the client. It is required only on the server for signing token exchange requests.
+- **Environment Variables**: Never expose `SIGMA_ACCOUNT_PRIVATE_KEY` to the client. It is required only on the server for signing token exchange requests.
 - **Token Storage**: In Mode A, store tokens securely (avoid `localStorage` for refresh tokens in production).
 - **Same-Domain Sessions**: `useSession` only works when your auth server is on the same domain (Mode B).
-- **Wallet Unlock Gate**: Plugin ensures wallet access before authentication (session -> local backup -> cloud backup -> signup).
+- **Refresh tokens**: Keep only the newest. Using an old one again ends all of that person's sign-ins to your app, on every device.
 - **PKCE**: The client plugin automatically handles PKCE (Proof Key for Code Exchange) for secure OAuth flows.
 
 ## BRC-100 Wallet Compatibility
@@ -374,7 +362,6 @@ BAP key derivation uses **BRC-42 (Type42 BKDS)** and **BRC-43 (security levels, 
 
 - BAP identities are compatible with any BRC-100 conformant wallet
 - The signing key invoice number follows BRC-43 format: `{securityLevel}-{protocolID}-{keyID}`
-- Future embedded wallet support will use `@bsv/wallet-toolbox` (BRC-100 reference implementation)
 - BRC-52 identity certificates can attest attributes about BAP identities
 
 ## Reference

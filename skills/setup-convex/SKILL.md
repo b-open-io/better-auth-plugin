@@ -21,10 +21,10 @@ Guide for integrating Sigma Auth (Bitcoin-native authentication) into a Convex a
 ## Installation
 
 ```bash
-bun add @convex-dev/better-auth@0.10.10 better-auth@1.4.9 @sigma-auth/better-auth-plugin
+bun add @convex-dev/better-auth@latest better-auth@~1.7.25 @sigma-auth/better-auth-plugin
 ```
 
-> `@convex-dev/better-auth@0.10.10` has a strict peer dependency on `better-auth@1.4.9`.
+> `@convex-dev/better-auth` 0.13 needs `better-auth` 1.7.25 or a later 1.7 release, and `convex` 1.25 or later.
 
 ## Quick Start
 
@@ -71,7 +71,7 @@ npx convex env set BETTER_AUTH_URL "https://your-site-url"
 npx convex env set BETTER_AUTH_SECRET "your-random-secret"
 npx convex env set NEXT_PUBLIC_SIGMA_CLIENT_ID "your-app-name"
 npx convex env set NEXT_PUBLIC_SIGMA_AUTH_URL "https://auth.sigmaidentity.com"
-npx convex env set SIGMA_MEMBER_PRIVATE_KEY "your-member-wif-key"
+npx convex env set SIGMA_ACCOUNT_PRIVATE_KEY "your-member-wif-key"
 ```
 
 > Use `--prod` for production: `npx convex env set VAR "value" --prod`
@@ -218,7 +218,7 @@ export function SignInButton() {
 2. **Next.js Proxy**: The `convexBetterAuthNextJs` handler proxies `/api/auth/*` requests to Convex HTTP actions.
 3. **Convex Plugin**: The `sigmaCallbackPlugin` running in Convex:
    - Intercepts the callback.
-   - Exchanges the authorization code for tokens using the server-side `SIGMA_MEMBER_PRIVATE_KEY`.
+   - Exchanges the authorization code for tokens using the server-side `SIGMA_ACCOUNT_PRIVATE_KEY`.
    - Creates or updates the user in the Convex database (via Better Auth's internal adapter).
    - Establishes a session.
 4. **Session**: The `ConvexBetterAuthProvider` reads session state and provides it to your app via `useSession()`.
@@ -343,7 +343,7 @@ Then generate the schema:
 
 ```bash
 cd convex/betterAuth
-BETTER_AUTH_URL=http://localhost:3000 BETTER_AUTH_SECRET=dummy npx @better-auth/cli generate -y
+BETTER_AUTH_URL=http://localhost:3000 BETTER_AUTH_SECRET=dummy npx auth@latest generate -y
 ```
 
 **Delete the temporary file immediately after generation:**
@@ -410,7 +410,7 @@ EOF
 
 # Generate
 cd convex/betterAuth
-BETTER_AUTH_URL=http://localhost:3000 BETTER_AUTH_SECRET=dummy npx @better-auth/cli generate -y
+BETTER_AUTH_URL=http://localhost:3000 BETTER_AUTH_SECRET=dummy npx auth@latest generate -y
 
 # Clean up
 rm convex/betterAuth/auth.ts
@@ -439,7 +439,7 @@ bunx convex env set BETTER_AUTH_URL "https://your-domain.com" --prod
 bunx convex env set BETTER_AUTH_SECRET "$(openssl rand -hex 32)" --prod
 bunx convex env set NEXT_PUBLIC_SIGMA_CLIENT_ID "your-app-name" --prod
 bunx convex env set NEXT_PUBLIC_SIGMA_AUTH_URL "https://auth.sigmaidentity.com" --prod
-bunx convex env set SIGMA_MEMBER_PRIVATE_KEY "your-wif-key" --prod
+bunx convex env set SIGMA_ACCOUNT_PRIVATE_KEY "your-wif-key" --prod
 
 # Verify they're actually set
 bunx convex env list --prod
@@ -567,7 +567,7 @@ Ensure your callback URL is registered in Sigma for every domain you deploy to:
 
 ## Security
 
-- **Private Key**: The `SIGMA_MEMBER_PRIVATE_KEY` is critical for signing token exchange requests. Ensure it is stored securely in Convex environment variables and never exposed to the client.
+- **Private Key**: The `SIGMA_ACCOUNT_PRIVATE_KEY` is critical for signing token exchange requests. Ensure it is stored securely in Convex environment variables and never exposed to the client.
 - **PKCE**: Handled automatically by the client/server plugin combination.
 - **Component Isolation**: Better Auth tables (user, session, account, verification) are isolated from your app tables via the Convex component system.
 
