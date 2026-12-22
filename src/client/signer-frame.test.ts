@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { SigmaIframeSigner } from "./signer";
+import { signerFrameAllow } from "./signer-frame";
 
 const g = globalThis as Record<string, unknown>;
 
@@ -31,6 +32,24 @@ describe("signer iframe", () => {
 				"storage-access https://auth.example.test",
 			].join("; "),
 		);
+		expect(frame.sandbox).toBeUndefined();
+	});
+
+	test("the default CWI signer gets the same allow value", async () => {
+		const frame: Record<string, unknown> = {
+			style: {},
+			setAttribute: () => undefined,
+			addEventListener: () => undefined,
+		};
+		g.window = { addEventListener: () => undefined };
+		g.document = {
+			createElement: () => frame,
+			body: { appendChild: () => undefined },
+		};
+		const { SigmaCWISigner } = await import("./sigma-cwi");
+		const signer = new SigmaCWISigner("https://auth.example.test");
+		void signer.init().catch(() => undefined);
+		expect(frame.allow).toBe(signerFrameAllow("https://auth.example.test"));
 		expect(frame.sandbox).toBeUndefined();
 	});
 });

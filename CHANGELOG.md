@@ -11,6 +11,7 @@ One release for everything below; it includes the unreleased work after 0.0.103.
 - A signed request is refused when the form carries a field, a repeated field or a value the signature did not cover. Before, a repeated field slipped past the text the signature was checked against.
 
 ### Fixed
+- The Payload handler's default way to get Payload imported `getPayloadAuth` from `payload-auth/better-auth`, where payload-auth 1.9.4 and 3.0.0 do not export it. It now imports `payload-auth/better-auth/plugin`. I checked the published types and exports of 1.9.4 and 3.0.0 (`getPayloadAuth`, `betterAuth.$context`); I did not run a Payload instance.
 - The Payload callback now records the Sigma account, so a returning person is found by it. Without it, a person without a verified address would be created again on each sign-in. Existing users get the record on their next sign-in.
 - After a valid signature the hook no longer returns a copy of the request context, which overwrote changes earlier hooks made (a corrected resource address gave signed apps `invalid_target`) (PR #11).
 - A request naming two services now verifies when signed as sent (before it always failed, because the rebuilt text had `a,b`). The rebuilt text is still accepted when it carries the same field/value pairs, so existing signers need no change.
@@ -22,11 +23,15 @@ One release for everything below; it includes the unreleased work after 0.0.103.
 - `resolveOAuthClientAuthentication` may return `"better-auth-client"` for an app that has a client secret or its own registered key set but no Bitcoin key and no owner. Better Auth then checks its credentials and the Bitcoin signature is not required. An app with a Bitcoin key or an owner can never have this mode, and the request must name only that client.
 - `additionalGrantTypes` names official grants (today `"client_credentials"`) to leave to Better Auth. Default none.
 - `syncProfileToUser` (default `true`, unchanged). `false` stops copying the selected identity's name and image onto `user` and skips the profile read (issue #9).
-- `email_verified` and `unverified_email` on `SigmaUserInfo`.
-- Peer ranges: `@bsv/sdk ^2.5.0 || ^4.3.0`, `bsv-bap ^0.1.23 || ^0.3.7`, `payload-auth ^0.6.0 || ^3.0.0`.
+- `email_verified` on `SigmaUserInfo` and a `SigmaHostUser` type for what host callbacks receive.
+- A match by address is refused (403 `ACCOUNT_NOT_LINKED`) when that user already has a DIFFERENT Sigma account. If an earlier release (0.0.103 or before) attached an address to the wrong person, check those users: they are not repaired for you.
+- The Next.js and Payload callback routes accept only `application/json` and refuse an `Origin` that is not the app's own (415 and 403), so another site cannot sign a visitor into its own account.
+- The default `SigmaCWISigner` iframe gets the same `allow` value as the other signer, from one shared function.
+- Peer ranges: `@bsv/sdk ^2.5.0 || ^4.3.0`, `bsv-bap ^0.1.23 || ^0.3.7`, `payload-auth ^1.9.4 || ^3.0.0` (the earlier `^0.6.0` matched no published version).
 
 ### Changed
-- Host callbacks (`findUser`, `createUser`, `updateUser`) now receive the Sigma claims with `email` set only when Sigma verified it. An unverified address is under `unverified_email`. `SigmaUserInfo.email` is now optional in the types, so a callback that assumed a string needs a check.
+- Host callbacks (`findUser`, `createUser`, `updateUser`) now receive `SigmaHostUser`: `email` is always a string (the verified address, or the person's placeholder address), `email_verified` is a boolean, and an unverified address Sigma reported is only in `unverified_email`. `email` is never undefined, so a lookup such as Prisma's `where: { email }` can never become "no filter". `exchangeCodeForTokens` and `createCallbackHandler` still return the raw userinfo; `SigmaUserInfo.email` there is optional and unverified until `email_verified` is true.
+- A verified address is lower-cased once, for lookup and for storing.
 - Every development dependency is at its latest release: better-auth and @better-auth/oauth-provider 1.7.31, @bsv/sdk 4.3.0, bsv-bap 0.3.7, @neondatabase/serverless 1.2.2, @better-fetch/fetch 1.3.3, zod 4.6.7, biome 2.6.11, typescript 7.1.2, @types/bun 1.5.0, @types/node 26.6.12. Tests that use the TypeScript compiler API use `@typescript/typescript6`, because TypeScript 7 does not expose it.
 
 ### Removed

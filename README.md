@@ -107,7 +107,7 @@ Tested ranges (see the changelog for 0.0.104): `better-auth` and
 (signatures, addresses and key derivation are byte-identical across them);
 `bsv-bap` 0.1.23 and 0.3.7 (the member key `/client/sync` signs with is the
 same in both; `bsv-bap` 0.3 reports a different `rootAddress`/`bapId` for the
-same path, which this package does not use); `payload-auth` 0.6 and 3.x.
+same path, which this package does not use); `payload-auth` 1.9.4 and 3.x.
 `bitcoin-auth` 0.0.8 declares `@bsv/sdk ^2.0.6` as a peer and works with
 SDK 4.3.0, but a strict npm install may warn until it lists 4.
 
@@ -521,12 +521,13 @@ export const POST = createBetterAuthCallbackHandler({
     return adapter.create({
       model: "user",
       data: {
-        // `email` is set only when Sigma verified it; otherwise it is undefined
-        // and the raw value is in `unverified_email`. Never store an unverified
-        // address as verified.
-        email: sigmaUser.email ?? `${sigmaUser.sub}@sigma.local`,
+        // `email` is always a string: the verified address, or this person's
+        // placeholder address when `email_verified` is false (the raw value is
+        // then in `unverified_email`). Never store an unverified address as
+        // verified.
+        email: sigmaUser.email,
         name: sigmaUser.name,
-        emailVerified: Boolean(sigmaUser.email),
+        emailVerified: sigmaUser.email_verified,
         role: "subscriber",
         createdAt: new Date(),
         updatedAt: new Date(),
@@ -550,9 +551,24 @@ stored as verified: a new person without a verified address gets a synthetic
 `<id>@sigma.local` address with `emailVerified: false`.
 
 Host callbacks (`findUser`, `createUser`, `updateUser`) receive a copy of the
-Sigma claims where `email` is present only when verified; an unverified address
-is under `unverified_email`. A callback that looks people up by `email` finds
-nobody for an unverified address instead of the wrong person.
+Sigma claims (`SigmaHostUser`) where `email` is ALWAYS a string and
+`email_verified` says whether it is Sigma's verified address. For a person
+without a verified address `email` is their placeholder address (it matches no
+real user) and a raw unverified address is only in `unverified_email`.
+`email` is never undefined, so `where: { email }` in Prisma, Drizzle or Payload
+can never turn into "no filter" and return the first user in the table. Look
+people up by `sub` (the linked Sigma account) first; use `email` only when
+`email_verified` is true.
+
+A match by address is refused with 403 `ACCOUNT_NOT_LINKED` when that user
+already has a different Sigma account, so two people never share one account.
+If an earlier release (0.0.103 or before) attached an address to the wrong
+person, check those users before upgrading.
+
+The Next.js and Payload callback routes accept only `application/json` posts
+whose `Origin`, when sent, is the app's own origin, so another site cannot sign
+a visitor into its own account. Verified addresses are lower-cased once, for
+lookup and for storing.
 
 ### Error page utility
 
@@ -828,9 +844,8 @@ interface SigmaUserInfo {
   given_name?: string;
   family_name?: string;
   picture?: string;
-  email?: string;           // as Sigma reported it (verified or not) in the token response
+  email?: string;           // RAW userinfo: verified or not. Host callbacks get `SigmaHostUser`, where it is always a string
   email_verified?: boolean; // only a strict true makes `email` an identifier
-  unverified_email?: string; // set only on the copy host callbacks receive
   pubkey: string;           // Bitcoin public key
   bap_id?: string;          // BAP identity ID
   bap?: BAPProfile;         // Full BAP profile

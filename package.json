@@ -82,7 +82,7 @@
 		"@neondatabase/serverless": "^1.0.2",
 		"better-auth": "^1.7.3",
 		"bsv-bap": "^0.1.23 || ^0.3.7",
-		"payload-auth": "^0.6.0 || ^3.0.0",
+		"payload-auth": "^1.9.4 || ^3.0.0",
 		"zod": "^4.1.12"
 	},
 	"peerDependenciesMeta": {

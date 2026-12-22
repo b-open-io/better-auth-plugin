@@ -27,6 +27,7 @@ import {
 	type TokenExchangeError,
 	type TokenExchangeResult,
 } from "../server/index.js";
+import { refuseForeignOrigin, refuseNonJson } from "../server/request-guard.js";
 import { signSessionCookieValue } from "../server/session-cookie.js";
 import {
 	addressForNewUser,
@@ -34,6 +35,7 @@ import {
 	resolveSigmaUser,
 	SigmaAccountNotLinkedError,
 } from "../server/user-resolution.js";
+import type { SigmaHostUser } from "../types/index.js";
 import { resolveAccountPrivateKey } from "../utils/env.js";
 
 /**
@@ -81,7 +83,7 @@ export interface PayloadCallbackConfig {
 
 	/**
 	 * Function to get the Payload instance with better-auth
-	 * If not provided, will dynamically import from payload-auth/better-auth
+	 * If not provided, will dynamically import from payload-auth/better-auth/plugin
 	 */
 	getPayloadAuth?: (config: Promise<unknown>) => Promise<PayloadWithBetterAuth>;
 
@@ -115,7 +117,7 @@ export interface PayloadCallbackConfig {
 	 */
 	createUser?: (
 		payload: PayloadWithBetterAuth,
-		sigmaUser: TokenExchangeResult["user"],
+		sigmaUser: SigmaHostUser,
 	) => Promise<{ id: number | string }>;
 
 	/**
@@ -124,7 +126,7 @@ export interface PayloadCallbackConfig {
 	 */
 	findUser?: (
 		payload: PayloadWithBetterAuth,
-		sigmaUser: TokenExchangeResult["user"],
+		sigmaUser: SigmaHostUser,
 	) => Promise<{ id: number | string } | null>;
 }
 
@@ -166,10 +168,10 @@ export interface PayloadCallbackResult extends TokenExchangeResult {
  *     return payload.create({
  *       collection: "users",
  *       data: {
- *         // email is set only when Sigma verified it
- *         email: sigmaUser.email ?? `${sigmaUser.sub}@sigma.identity`,
+ *         // always a string; the placeholder address when not verified
+ *         email: sigmaUser.email,
  *         name: sigmaUser.name,
- *         emailVerified: Boolean(sigmaUser.email),
+ *         emailVerified: sigmaUser.email_verified,
  *         role: ["subscriber"], // Custom role
  *         bapId: sigmaUser.bap_id,
  *       },
@@ -181,6 +183,8 @@ export interface PayloadCallbackResult extends TokenExchangeResult {
 export function createPayloadCallbackHandler(config: PayloadCallbackConfig) {
 	return async (request: NextRequest) => {
 		try {
+			const notJson = refuseNonJson(request);
+			if (notJson) return notJson;
 			const body = (await request.json()) as {
 				code?: string;
 				code_verifier?: string;
@@ -242,6 +246,11 @@ export function createPayloadCallbackHandler(config: PayloadCallbackConfig) {
 					origin = new URL(request.url).origin;
 				}
 			}
+			const foreignOrigin = refuseForeignOrigin(request, [
+				origin,
+				new URL(request.url).origin,
+			]);
+			if (foreignOrigin) return foreignOrigin;
 			const redirectUri = `${origin}${callbackPath}`;
 
 			console.log("[Sigma Payload Callback] Exchanging code for tokens:", {
@@ -271,12 +280,14 @@ export function createPayloadCallbackHandler(config: PayloadCallbackConfig) {
 			} else {
 				// Dynamic import to avoid hard dependency
 				// @ts-expect-error - payload-auth is an optional peer dependency
-				const mod = await import("payload-auth/better-auth");
+				const mod = await import("payload-auth/better-auth/plugin");
 				payload = await mod.getPayloadAuth(config.configPromise);
 			}
 
 			const usersCollection = config.usersCollection || "users";
 			// Note: sessionsCollection config is no longer used - sessions are created via Better Auth's internal adapter
+
+			const placeholder = `${result.user.sub}@sigma.identity`;
 
 			// Find or create user
 			let userId: string;
@@ -285,23 +296,20 @@ export function createPayloadCallbackHandler(config: PayloadCallbackConfig) {
 			if (config.findUser) {
 				const existingUser = await config.findUser(
 					payload,
-					claimsForHost(result.user),
+					claimsForHost(result.user, placeholder),
 				);
 				if (existingUser) {
 					userId = String(existingUser.id);
 				} else if (config.createUser) {
 					const newUser = await config.createUser(
 						payload,
-						claimsForHost(result.user),
+						claimsForHost(result.user, placeholder),
 					);
 					userId = String(newUser.id);
 					isNewUser = true;
 				} else {
 					// Default user creation
-					const created = addressForNewUser(
-						result.user,
-						`${result.user.sub}@sigma.identity`,
-					);
+					const created = addressForNewUser(result.user, placeholder);
 					const newUser = await payload.create({
 						collection: usersCollection,
 						data: {
@@ -367,7 +375,19 @@ export function createPayloadCallbackHandler(config: PayloadCallbackConfig) {
 										? { id: String(doc.id), emailVerified: doc.emailVerified }
 										: null;
 								},
-								syntheticEmail: `${result.user.sub}@sigma.identity`,
+								syntheticEmail: placeholder,
+								sigmaAccountOf: async (userId) =>
+									(
+										await betterAuthContext.adapter.findOne<{
+											accountId: string;
+										}>({
+											model: "account",
+											where: [
+												{ field: "providerId", value: SIGMA_PROVIDER_ID },
+												{ field: "userId", value: userId },
+											],
+										})
+									)?.accountId ?? null,
 								linking: betterAuthContext.options.account?.accountLinking,
 							},
 							result.user,
@@ -391,16 +411,13 @@ export function createPayloadCallbackHandler(config: PayloadCallbackConfig) {
 				} else if (config.createUser) {
 					const newUser = await config.createUser(
 						payload,
-						claimsForHost(result.user),
+						claimsForHost(result.user, placeholder),
 					);
 					userId = String(newUser.id);
 					isNewUser = true;
 				} else {
 					// Default user creation
-					const created = addressForNewUser(
-						result.user,
-						`${result.user.sub}@sigma.identity`,
-					);
+					const created = addressForNewUser(result.user, placeholder);
 					const newUser = await payload.create({
 						collection: usersCollection,
 						data: {

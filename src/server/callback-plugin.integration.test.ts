@@ -171,4 +171,54 @@ describe("sigmaCallbackPlugin user resolution", () => {
 		expect(String(u?.email)).toEndWith("@sigma.local");
 		expect(u?.emailVerified).toBe(false);
 	});
+
+	test("a user that already has a DIFFERENT Sigma account is not linked by address", async () => {
+		const { auth, db } = boot(undefined, {
+			user: [victim()],
+			account: [
+				{
+					id: "a1",
+					providerId: "sigma",
+					accountId: "OTHER",
+					userId: "victim-1",
+					createdAt: new Date(),
+					updatedAt: new Date(),
+				},
+			],
+		});
+		mockSigma({ sub: "s1", email: "v@example.com", email_verified: true });
+		await expect(callback(auth)).rejects.toMatchObject({
+			status: "FORBIDDEN",
+		});
+		expect(db.account?.some((a) => a.accountId === "s1")).toBe(false);
+	});
+
+	test("the same Sigma account found by address is fine", async () => {
+		const { auth } = boot(undefined, {
+			user: [victim()],
+			account: [
+				{
+					id: "a1",
+					providerId: "sigma",
+					accountId: "OTHER",
+					userId: "victim-1",
+					createdAt: new Date(),
+					updatedAt: new Date(),
+				},
+			],
+		});
+		mockSigma({ sub: "OTHER", email: "v@example.com", email_verified: true });
+		expect((await callback(auth)).userId).toBe("victim-1");
+	});
+
+	test("an address is lower-cased once, for lookup and for storing", async () => {
+		const { auth, db } = boot(undefined, { user: [victim()] });
+		mockSigma({ sub: "s1", email: "V@Example.com", email_verified: true });
+		expect((await callback(auth)).userId).toBe("victim-1");
+		mockSigma({ sub: "s9", email: "New@Person.Test", email_verified: true });
+		const out = await callback(auth);
+		expect(db.user?.find((u) => u.id === out.userId)?.email).toBe(
+			"new@person.test",
+		);
+	});
 });

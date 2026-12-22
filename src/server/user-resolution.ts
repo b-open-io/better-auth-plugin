@@ -24,6 +24,12 @@ export interface ResolutionDeps<U extends ResolvableUser> {
 	findByAccount(accountId: string): Promise<U | null>;
 	findByEmail(email: string): Promise<U | null>;
 	/**
+	 * The Sigma account (account id) a user already has, if any. A user found by
+	 * address that already belongs to a DIFFERENT Sigma account is never linked
+	 * to this one: two people would share one account.
+	 */
+	sigmaAccountOf(userId: string): Promise<string | null>;
+	/**
 	 * The placeholder address earlier releases stored for a person Sigma had no
 	 * address for. Looked up last, under the same linking rules as any address,
 	 * so people created by an earlier release are found again.
@@ -56,7 +62,7 @@ export function verifiedEmail(claims: SigmaIdentityClaims): string | null {
 	) {
 		return null;
 	}
-	return email;
+	return email.toLowerCase();
 }
 
 /**
@@ -80,6 +86,11 @@ export async function resolveSigmaUser<U extends ResolvableUser>(
 		byEmail = await deps.findByEmail(deps.syntheticEmail);
 	}
 	if (!byEmail) return { user: null, matchedBy: null };
+
+	const theirs = await deps.sigmaAccountOf(byEmail.id);
+	if (theirs && theirs !== claims.sub) {
+		throw new SigmaAccountNotLinkedError();
+	}
 
 	const rules = deps.linking ?? {};
 	const requireLocal = rules.requireLocalEmailVerified ?? true;
@@ -111,17 +122,27 @@ export function addressForNewUser(
 export { SIGMA_PROVIDER_ID };
 
 /**
- * The claims handed to host callbacks. `email` is set only for a verified
- * address; an unverified one is moved to `unverified_email`, so a callback that
- * looks a person up by `email` finds nobody instead of the wrong person.
+ * The claims handed to host callbacks. `email` is ALWAYS a string, so a lookup
+ * such as `where: { email }` can never become "no filter" (an undefined value
+ * is dropped by some ORMs, which then return the first row): the verified
+ * address, else the person's placeholder address. `email_verified` says which.
+ * An address Sigma did not verify is only in `unverified_email`.
  */
 export function claimsForHost<C extends SigmaIdentityClaims>(
 	claims: C,
-): Omit<C, "email"> & { email?: string; unverified_email?: string } {
-	const { email, ...rest } = claims;
+	placeholder: string,
+): Omit<C, "email" | "email_verified"> & {
+	email: string;
+	email_verified: boolean;
+	unverified_email?: string;
+} {
+	const { email, email_verified: _verified, ...rest } = claims;
 	const verified = verifiedEmail(claims);
-	if (verified) return { ...rest, email: verified };
-	return typeof email === "string" && email
-		? { ...rest, unverified_email: email }
-		: { ...rest };
+	if (verified) return { ...rest, email: verified, email_verified: true };
+	return {
+		...rest,
+		email: placeholder,
+		email_verified: false,
+		...(typeof email === "string" && email ? { unverified_email: email } : {}),
+	};
 }

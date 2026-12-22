@@ -14,6 +14,7 @@ import {
 	type TokenExchangeError,
 	type TokenExchangeResult,
 } from "../server/index.js";
+import { refuseForeignOrigin, refuseNonJson } from "../server/request-guard.js";
 import { signSessionCookieValue } from "../server/session-cookie.js";
 import {
 	addressForNewUser,
@@ -21,6 +22,7 @@ import {
 	resolveSigmaUser,
 	SigmaAccountNotLinkedError,
 } from "../server/user-resolution.js";
+import type { SigmaHostUser } from "../types/index.js";
 import { resolveAccountPrivateKey } from "../utils/env.js";
 
 interface NextRequest {
@@ -61,6 +63,8 @@ export interface CallbackRouteConfig {
 export function createCallbackHandler(config?: CallbackRouteConfig) {
 	return async (request: NextRequest) => {
 		try {
+			const notJson = refuseNonJson(request);
+			if (notJson) return notJson;
 			const body = (await request.json()) as {
 				code?: string;
 				code_verifier?: string;
@@ -123,6 +127,11 @@ export function createCallbackHandler(config?: CallbackRouteConfig) {
 					origin = request.nextUrl.origin;
 				}
 			}
+			const foreignOrigin = refuseForeignOrigin(request, [
+				origin,
+				request.nextUrl.origin,
+			]);
+			if (foreignOrigin) return foreignOrigin;
 			const redirectUri = `${origin}${callbackPath}`;
 
 			console.log("[Sigma OAuth Callback] Exchanging code for tokens:", {
@@ -240,7 +249,7 @@ type AuthAdapter<O extends BetterAuthOptions = BetterAuthOptions> = Awaited<
 /**
  * Extract user data from token exchange for custom handlers
  */
-type SigmaUser = TokenExchangeResult["user"];
+type SigmaUser = SigmaHostUser;
 
 /**
  * Configuration for the Better Auth callback route handler.
@@ -351,10 +360,10 @@ export interface BetterAuthCallbackResult extends TokenExchangeResult {
  *     return adapter.create({
  *       model: "user",
  *       data: {
- *         // email is set only when Sigma verified it
- *         email: sigmaUser.email ?? `${sigmaUser.sub}@sigma.identity`,
+ *         // always a string; the placeholder address when not verified
+ *         email: sigmaUser.email,
  *         name: sigmaUser.name,
- *         emailVerified: Boolean(sigmaUser.email),
+ *         emailVerified: sigmaUser.email_verified,
  *         bapId: sigmaUser.bap_id,
  *         role: "subscriber", // Custom field
  *         createdAt: new Date(),
@@ -370,6 +379,8 @@ export function createBetterAuthCallbackHandler<
 >(config: BetterAuthCallbackConfig<O>) {
 	return async (request: NextRequest) => {
 		try {
+			const notJson = refuseNonJson(request);
+			if (notJson) return notJson;
 			const body = (await request.json()) as {
 				code?: string;
 				code_verifier?: string;
@@ -431,6 +442,11 @@ export function createBetterAuthCallbackHandler<
 					origin = request.nextUrl.origin;
 				}
 			}
+			const foreignOrigin = refuseForeignOrigin(request, [
+				origin,
+				request.nextUrl.origin,
+			]);
+			if (foreignOrigin) return foreignOrigin;
 			const redirectUri = `${origin}${callbackPath}`;
 
 			console.log(
@@ -475,7 +491,7 @@ export function createBetterAuthCallbackHandler<
 			if (config.findUser) {
 				const existingUser = await config.findUser(
 					adapter,
-					claimsForHost(result.user),
+					claimsForHost(result.user, synthetic),
 				);
 				if (existingUser) {
 					userId = existingUser.id;
@@ -485,7 +501,7 @@ export function createBetterAuthCallbackHandler<
 							await config.updateUser(
 								adapter,
 								userId,
-								claimsForHost(result.user),
+								claimsForHost(result.user, synthetic),
 							);
 						} else {
 							// Default update
@@ -516,7 +532,7 @@ export function createBetterAuthCallbackHandler<
 					if (config.createUser) {
 						const newUser = await config.createUser(
 							adapter,
-							claimsForHost(result.user),
+							claimsForHost(result.user, synthetic),
 						);
 						userId = newUser.id;
 						isNewUser = true;
@@ -563,8 +579,18 @@ export function createBetterAuthCallbackHandler<
 								findByEmail: (address) =>
 									adapter.findOne<{ id: string; emailVerified?: boolean }>({
 										model: "user",
-										where: [{ field: "email", value: address.toLowerCase() }],
+										where: [{ field: "email", value: address }],
 									}),
+								sigmaAccountOf: async (userId) =>
+									(
+										await adapter.findOne<{ accountId: string }>({
+											model: "account",
+											where: [
+												{ field: "providerId", value: SIGMA_PROVIDER_ID },
+												{ field: "userId", value: userId },
+											],
+										})
+									)?.accountId ?? null,
 								linking: ctx.options.account?.accountLinking,
 							},
 							result.user,
@@ -592,7 +618,7 @@ export function createBetterAuthCallbackHandler<
 							await config.updateUser(
 								adapter,
 								userId,
-								claimsForHost(result.user),
+								claimsForHost(result.user, synthetic),
 							);
 						} else {
 							await adapter.update({
@@ -622,7 +648,7 @@ export function createBetterAuthCallbackHandler<
 					if (config.createUser) {
 						const newUser = await config.createUser(
 							adapter,
-							claimsForHost(result.user),
+							claimsForHost(result.user, synthetic),
 						);
 						userId = newUser.id;
 						isNewUser = true;

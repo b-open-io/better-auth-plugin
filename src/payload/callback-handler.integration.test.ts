@@ -8,7 +8,11 @@ type Row = Record<string, unknown>;
 const realFetch = globalThis.fetch;
 const wif = PrivateKey.fromRandom().toWif();
 
-function boot(account?: Record<string, unknown>, users: Row[] = []) {
+function boot(
+	account?: Record<string, unknown>,
+	users: Row[] = [],
+	host: Record<string, unknown> = {},
+) {
 	const db: Record<string, Row[]> = {
 		user: users,
 		account: [],
@@ -55,6 +59,7 @@ function boot(account?: Record<string, unknown>, users: Row[] = []) {
 			accountPrivateKey: wif,
 			clientId: "app.test",
 			issuerUrl: "https://sigma.test",
+			...host,
 		}),
 	};
 }
@@ -77,7 +82,11 @@ function mockSigma(userinfo: Row) {
 const request = () =>
 	({
 		json: async () => ({ code: "c" }),
-		headers: new Headers({ "x-forwarded-host": "app.test" }),
+		headers: new Headers({
+			"x-forwarded-host": "app.test",
+			"content-type": "application/json",
+			origin: "https://app.test",
+		}),
 		url: "https://app.test/api/sigma/callback",
 	}) as never;
 
@@ -168,5 +177,46 @@ describe("createPayloadCallbackHandler user resolution", () => {
 		const body = (await (await handler(request())).json()) as Row;
 		expect(body.payloadUserId).toBe("old-2");
 		expect(db.user).toHaveLength(1);
+	});
+
+	test("a user that already has a DIFFERENT Sigma account is not linked by address", async () => {
+		const { handler, db } = boot(undefined, [{ ...victim }]);
+		db.account?.push({
+			id: "a1",
+			providerId: "sigma",
+			accountId: "OTHER",
+			userId: "victim-1",
+			createdAt: new Date(),
+			updatedAt: new Date(),
+		});
+		mockSigma({ sub: "s1", email: "v@example.com", email_verified: true });
+		const res = await handler(request());
+		expect(res.status).toBe(403);
+	});
+
+	test("a post that is not JSON, or from another origin, is refused", async () => {
+		const { handler } = boot();
+		mockSigma({ sub: "s1" });
+		const plain = request() as unknown as { headers: Headers };
+		plain.headers.set("content-type", "text/plain");
+		expect((await handler(plain as never)).status).toBe(415);
+		const foreign = request() as unknown as { headers: Headers };
+		foreign.headers.set("origin", "https://evil.test");
+		expect((await handler(foreign as never)).status).toBe(403);
+		expect((await handler(request())).status).toBe(200);
+	});
+
+	test("a host findUser always gets a string email", async () => {
+		const seen: Row[] = [];
+		const { handler } = boot(undefined, [], {
+			findUser: async (_p: unknown, u: Row) => {
+				seen.push(u);
+				return null;
+			},
+		});
+		mockSigma({ sub: "s1", email_verified: false });
+		await handler(request());
+		expect(seen[0]?.email).toBe("s1@sigma.identity");
+		expect(seen[0]?.email_verified).toBe(false);
 	});
 });

@@ -193,10 +193,20 @@ export function sigmaCallbackPlugin(
 								findByEmail: async (address) => {
 									const found = await adapter.findMany<User>({
 										model: "user",
-										where: [{ field: "email", value: address.toLowerCase() }],
+										where: [{ field: "email", value: address }],
 									});
 									return found[0] ?? null;
 								},
+								sigmaAccountOf: async (userId) =>
+									(
+										await adapter.findOne<{ accountId: string }>({
+											model: "account",
+											where: [
+												{ field: "providerId", value: SIGMA_PROVIDER_ID },
+												{ field: "userId", value: userId },
+											],
+										})
+									)?.accountId ?? null,
 								linking: ctx.context.options.account?.accountLinking,
 							},
 							result.user,

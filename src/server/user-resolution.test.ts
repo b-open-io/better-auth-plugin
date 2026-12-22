@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
 	addressForNewUser,
+	claimsForHost,
 	type LinkingRules,
 	type ResolvableUser,
 	resolveSigmaUser,
@@ -17,6 +18,8 @@ function deps(opts: {
 	owner?: ResolvableUser | null;
 	byEmail?: ResolvableUser | null;
 	linking?: LinkingRules;
+	/** The Sigma account id the user found by address already has. */
+	theirs?: string | null;
 }) {
 	const calls: string[] = [];
 	return {
@@ -29,6 +32,10 @@ function deps(opts: {
 			findByEmail: async () => {
 				calls.push("email");
 				return opts.byEmail ?? null;
+			},
+			sigmaAccountOf: async () => {
+				calls.push("theirs");
+				return opts.theirs ?? null;
 			},
 			linking: opts.linking,
 		},
@@ -149,5 +156,52 @@ describe("addressForNewUser", () => {
 				emailVerified: false,
 			});
 		}
+	});
+
+	test("a user that already has a different Sigma account is never linked by address", async () => {
+		const user = { id: "u1", emailVerified: true };
+		const mine = deps({ byEmail: user, theirs: "mine" });
+		expect(
+			(
+				await resolveSigmaUser(mine.deps, {
+					sub: "mine",
+					email: "a@b.co",
+					email_verified: true,
+				})
+			).user,
+		).toEqual(user);
+		const other = deps({ byEmail: user, theirs: "someone-else" });
+		await expect(
+			resolveSigmaUser(other.deps, {
+				sub: "mine",
+				email: "a@b.co",
+				email_verified: true,
+			}),
+		).rejects.toBeInstanceOf(SigmaAccountNotLinkedError);
+	});
+
+	test("a verified address is lower-cased once", () => {
+		expect(
+			verifiedEmail({ sub: "s", email: "A@B.Co", email_verified: true }),
+		).toBe("a@b.co");
+	});
+
+	test("host claims always carry a string email; the raw unverified one is separate", () => {
+		const raw = { sub: "s", email: "A@b.co", email_verified: false };
+		const out = claimsForHost(raw, "s@sigma.identity");
+		expect(out).toMatchObject({
+			email: "s@sigma.identity",
+			email_verified: false,
+			unverified_email: "A@b.co",
+		});
+		expect(claimsForHost({ sub: "s" }, "s@sigma.identity").email).toBe(
+			"s@sigma.identity",
+		);
+		expect(
+			claimsForHost({ sub: "s", email: "A@b.co", email_verified: true }, "p"),
+		).toMatchObject({
+			email: "a@b.co",
+			email_verified: true,
+		});
 	});
 });

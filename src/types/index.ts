@@ -36,13 +36,13 @@ export interface BAPProfile {
  */
 export interface SigmaUserInfo extends Omit<User, "id" | "email"> {
 	/**
-	 * The address Sigma verified. Present only when `email_verified` is true.
-	 * Handlers pass host callbacks (`findUser`, `createUser`, `updateUser`) a copy
-	 * where an unverified address is moved to `unverified_email`.
+	 * The address exactly as Sigma reported it, verified or not. This is the RAW
+	 * userinfo (what `exchangeCodeForTokens` and `createCallbackHandler` return);
+	 * check `email_verified === true` before using it as an identifier. Host
+	 * callbacks (`findUser`, `createUser`, `updateUser`) get `SigmaHostUser`
+	 * instead, where `email` is always a string and safe to look up.
 	 */
 	email?: string;
-	/** The address as Sigma reported it when it is not verified. Never an identifier. */
-	unverified_email?: string;
 	// OIDC standard claims
 	sub: string; // User ID (maps to User.id)
 	email_verified?: boolean; // OIDC claim; only a strict true makes `email` an identifier
@@ -192,3 +192,15 @@ export interface OAuthCallbackError {
 	title: string;
 	message: string;
 }
+
+/**
+ * What host callbacks (`findUser`, `createUser`, `updateUser`) receive. `email`
+ * is always a string: the verified address, or the person's placeholder address
+ * when Sigma did not verify one (`email_verified` is false). An unverified
+ * address Sigma reported is only in `unverified_email`.
+ */
+export type SigmaHostUser = Omit<SigmaUserInfo, "email" | "email_verified"> & {
+	email: string;
+	email_verified: boolean;
+	unverified_email?: string;
+};

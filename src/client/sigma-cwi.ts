@@ -10,6 +10,7 @@
  */
 
 import type { SigmaSigner } from "./local-signer.js";
+import { signerFrameAllow } from "./signer-frame.js";
 
 interface PendingRequest<T = unknown> {
 	resolve: (value: T) => void;
@@ -90,6 +91,7 @@ export class SigmaCWISigner implements SigmaSigner {
 
 		this.iframe = document.createElement("iframe");
 		this.iframe.src = `${this.sigmaUrl}/signer`;
+		this.iframe.allow = signerFrameAllow(this.sigmaUrl);
 		this.iframe.setAttribute("aria-hidden", "true");
 		this.iframe.style.cssText = `
 			position: fixed;

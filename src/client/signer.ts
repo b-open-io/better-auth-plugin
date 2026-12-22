@@ -13,6 +13,8 @@
  *                    GET_WALLET_KEY_RESPONSE, SIGNER_ERROR
  */
 
+import { signerFrameAllow } from "./signer-frame.js";
+
 interface SignatureRequest {
 	requestId: string;
 	requestPath: string;
@@ -122,16 +124,7 @@ export class SigmaIframeSigner {
 		// Create hidden iframe for Sigma signer
 		this.iframe = document.createElement("iframe");
 		this.iframe.src = `${this.sigmaUrl}/signer`;
-		// Hand the frame the browser features Sigma's signer page may need. A
-		// cross-origin frame gets none of them by default (passkeys) unless the
-		// embedder names the origin. No `sandbox` is set on purpose: it would
-		// block the popups Sigma opens for approvals and any storage access.
-		const sigmaOrigin = new URL(this.sigmaUrl).origin;
-		this.iframe.allow = [
-			`publickey-credentials-get ${sigmaOrigin}`,
-			`publickey-credentials-create ${sigmaOrigin}`,
-			`storage-access ${sigmaOrigin}`,
-		].join("; ");
+		this.iframe.allow = signerFrameAllow(this.sigmaUrl);
 		this.iframe.style.cssText = `
 			position: fixed;
 			inset: 0;

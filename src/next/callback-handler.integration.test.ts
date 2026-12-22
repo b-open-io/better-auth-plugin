@@ -55,7 +55,11 @@ function mockSigma(userinfo: Row) {
 const request = () =>
 	({
 		json: async () => ({ code: "c" }),
-		headers: new Headers({ "x-forwarded-host": "app.test" }),
+		headers: new Headers({
+			"x-forwarded-host": "app.test",
+			"content-type": "application/json",
+			origin: "https://app.test",
+		}),
 		nextUrl: { origin: "https://app.test" },
 	}) as never;
 
@@ -130,7 +134,7 @@ describe("createBetterAuthCallbackHandler user resolution", () => {
 		expect(second.isNewUser).toBe(false);
 	});
 
-	test("host callbacks see no email unless Sigma verified it", async () => {
+	test("host callbacks always get a string email, the placeholder when unverified", async () => {
 		const seen: Row[] = [];
 		const { handler } = boot(undefined, [{ ...victim }], {
 			findUser: async (_a: unknown, u: Row) => {
@@ -142,9 +146,80 @@ describe("createBetterAuthCallbackHandler user resolution", () => {
 		await handler(request());
 		mockSigma({ sub: "s2", email: "v@example.com", email_verified: true });
 		await handler(request());
-		expect(seen[0]?.email).toBeUndefined();
+		expect(seen[0]?.email).toBe("s1@sigma.local");
+		expect(seen[0]?.email_verified).toBe(false);
 		expect(seen[0]?.unverified_email).toBe("v@example.com");
 		expect(seen[1]?.email).toBe("v@example.com");
+		expect(seen[1]?.email_verified).toBe(true);
 		expect(seen[1]?.unverified_email).toBeUndefined();
+	});
+
+	test("a user that already has a DIFFERENT Sigma account is not linked by address", async () => {
+		const { handler, db } = boot(undefined, [{ ...victim }]);
+		db.account?.push({
+			id: "a1",
+			providerId: "sigma",
+			accountId: "OTHER",
+			userId: "victim-1",
+			createdAt: new Date(),
+			updatedAt: new Date(),
+		});
+		mockSigma({ sub: "s1", email: "v@example.com", email_verified: true });
+		const res = await handler(request());
+		expect(res.status).toBe(403);
+		expect(((await res.json()) as Row).code).toBe("ACCOUNT_NOT_LINKED");
+	});
+
+	test("a host findUser that looks the person up by email finds nobody for a stranger, even with no address", async () => {
+		const found: unknown[] = [];
+		const { handler } = boot(undefined, [{ ...victim }], {
+			// Like Prisma: an undefined value would mean "no filter" and match the first row.
+			findUser: async (_a: unknown, u: Row) => {
+				expect(typeof u.email).toBe("string");
+				expect(u.email_verified).toBe(false);
+				found.push(u.email);
+				return null;
+			},
+		});
+		mockSigma({ sub: "s5", email_verified: false });
+		await handler(request());
+		mockSigma({ sub: "s6", email: "v@example.com", email_verified: false });
+		await handler(request());
+		expect(found).toEqual(["s5@sigma.local", "s6@sigma.local"]);
+	});
+
+	test("a post that is not JSON is refused before anything is read", async () => {
+		const { handler } = boot();
+		mockSigma({ sub: "s1" });
+		for (const type of [
+			"text/plain",
+			"application/x-www-form-urlencoded",
+			"",
+		]) {
+			const req = request() as unknown as { headers: Headers };
+			req.headers.set("content-type", type);
+			const res = await handler(req as never);
+			expect(res.status).toBe(415);
+		}
+	});
+
+	test("a post from another origin is refused; the app's own and no Origin are not", async () => {
+		const { handler } = boot();
+		for (const origin of [
+			"https://evil.test",
+			"null",
+			"https://app.test.evil.test",
+		]) {
+			mockSigma({ sub: "s1" });
+			const req = request() as unknown as { headers: Headers };
+			req.headers.set("origin", origin);
+			expect((await handler(req as never)).status).toBe(403);
+		}
+		mockSigma({ sub: "s1" });
+		expect((await handler(request())).status).toBe(200);
+		mockSigma({ sub: "s2" });
+		const bare = request() as unknown as { headers: Headers };
+		bare.headers.delete("origin");
+		expect((await handler(bare as never)).status).toBe(200);
 	});
 });
