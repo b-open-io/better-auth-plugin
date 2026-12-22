@@ -5,7 +5,6 @@ import {
 	APIError,
 	createAuthEndpoint,
 	createAuthMiddleware,
-	sessionMiddleware,
 } from "better-auth/api";
 import { setSessionCookie } from "better-auth/cookies";
 // Import organization from dedicated path for tree-shaking (per Better Auth best practices)
@@ -153,9 +152,9 @@ export interface SigmaProviderOptions {
 	getPool?: () => Pool;
 
 	/**
-	 * Optional cache implementation for BAP ID caching and OAuth consent state
-	 * Should provide get/set/delete methods for key-value storage
-	 * The set method should accept an optional options object for TTL configuration
+	 * @deprecated Nothing in this plugin reads or writes it any more. It was only
+	 * used by the removed `/sigma/store-consent-bap-id` endpoint. The type stays so
+	 * existing configurations still compile.
 	 */
 	cache?: {
 		get: <T = unknown>(key: string) => Promise<T | null>;
@@ -765,58 +764,6 @@ export const sigmaProvider = (
 		},
 
 		endpoints: {
-			/**
-			 * Store selected BAP ID for OAuth consent
-			 *
-			 * @deprecated Use organization.setActive({ organizationId: bapId }) followed by
-			 * oauth2Continue({ postLogin: true }) instead. The BAP ID is now stored via
-			 * postLogin.consentReferenceId which reads from session.activeOrganizationId.
-			 *
-			 * This endpoint is kept for backwards compatibility during migration.
-			 */
-			storeConsentBapId: createAuthEndpoint(
-				"/sigma/store-consent-bap-id",
-				{
-					method: "POST",
-					body: z.object({
-						consentCode: z.string(),
-						bapId: z.string(),
-					}),
-					use: [sessionMiddleware],
-				},
-				async (ctx) => {
-					// Session is guaranteed to exist due to sessionMiddleware
-					const _session = ctx.context.session;
-
-					// Validate options
-					if (!options?.cache) {
-						throw new APIError("INTERNAL_SERVER_ERROR", {
-							message: "Plugin configuration error: cache not available",
-						});
-					}
-
-					const { consentCode, bapId } = ctx.body;
-
-					try {
-						// Store in KV with 5 minute TTL
-						const kvKey = `consent:${consentCode}:bap_id`;
-						await options.cache.set(kvKey, bapId, { ex: 300 });
-
-						debug.warn(
-							"DEPRECATED: storeConsentBapId endpoint called. " +
-								"Use organization.setActive() + oauth2Continue({ postLogin: true }) instead.",
-						);
-
-						return ctx.json({ success: true });
-					} catch (error) {
-						debug.error("Error storing consent BAP ID selection:", error);
-						throw new APIError("INTERNAL_SERVER_ERROR", {
-							message: "Failed to store identity selection",
-						});
-					}
-				},
-			),
-
 			signInSigma: createAuthEndpoint(
 				"/sign-in/sigma",
 				{

@@ -630,8 +630,8 @@ for (const grant of ["authorization_code", "refresh_token"] as const) {
 			).toString();
 			// Each of these repeats a field the signed text already carries, or adds one.
 			for (const extra of [
-				"resource=" + encodeURIComponent(SERVICE_A),
-				"grant_type=" + grant,
+				`resource=${encodeURIComponent(SERVICE_A)}`,
+				`grant_type=${grant}`,
 				"scope=openid",
 				"redirect_uri=https%3A%2F%2Fevil.example%2Fcb",
 			]) {
