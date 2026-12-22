@@ -95,9 +95,9 @@ for (const grant of ["authorization_code", "refresh_token"]) {
 				requestPath: "/api/auth/oauth2/token",
 				scheme: "brc77",
 			});
-			expect(await invoke(grant, signedClient, {}, signature)).toHaveProperty(
-				"context",
-			);
+			// Accepted means the hook returns nothing: returning a context would
+			// overwrite what earlier hooks did to the request.
+			expect(await invoke(grant, signedClient, {}, signature)).toBeUndefined();
 		});
 	});
 }

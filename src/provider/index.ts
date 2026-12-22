@@ -16,6 +16,7 @@ import {
 import { parseAuthToken, verifyAuthToken } from "bitcoin-auth";
 import { z } from "zod";
 import { sha256Base64UrlNoPad } from "../utils/webcrypto.js";
+import { assertBasicHeaderNamesThisClient } from "./basic-header-client.js";
 import {
 	type ResolveOAuthClientAuthentication,
 	standardPublicMayProceed,
@@ -607,6 +608,11 @@ export const sigmaProvider = (
 							}
 
 							const client = clients[0] as OAuthClient;
+							assertBasicHeaderNamesThisClient(
+								ctx.headers,
+								ctx.request?.headers,
+								clientId,
+							);
 							if (
 								await standardPublicMayProceed(
 									ctx as unknown as TokenRequestView,
@@ -688,18 +694,10 @@ export const sigmaProvider = (
 								`Client authenticated via Bitcoin signature (clientId: ${clientId})`,
 							);
 
-							// Inject client_id into request body for Better Auth to process
-							const modifiedBody = {
-								...(ctx.body as Record<string, unknown>),
-								client_id: clientId,
-							};
-
-							return {
-								context: {
-									...ctx,
-									body: modifiedBody,
-								},
-							};
+							// Nothing to return: the body already carries this client_id, and
+							// returning a copy of ctx would overwrite changes that earlier hooks
+							// made to the request (for example a corrected resource address).
+							return;
 						}
 
 						// Handle refresh_token grant type
@@ -736,6 +734,11 @@ export const sigmaProvider = (
 							}
 
 							const client = clients[0] as OAuthClient;
+							assertBasicHeaderNamesThisClient(
+								ctx.headers,
+								ctx.request?.headers,
+								clientId,
+							);
 							if (
 								await standardPublicMayProceed(
 									ctx as unknown as TokenRequestView,
@@ -811,18 +814,10 @@ export const sigmaProvider = (
 								`Token refresh: client authenticated via Bitcoin signature (clientId: ${clientId})`,
 							);
 
-							// Inject client_id into request body for Better Auth to process
-							const modifiedBody = {
-								...(ctx.body as Record<string, unknown>),
-								client_id: clientId,
-							};
-
-							return {
-								context: {
-									...ctx,
-									body: modifiedBody,
-								},
-							};
+							// Nothing to return: the body already carries this client_id, and
+							// returning a copy of ctx would overwrite changes that earlier hooks
+							// made to the request (for example a corrected resource address).
+							return;
 						}
 
 						// Unknown grant type
