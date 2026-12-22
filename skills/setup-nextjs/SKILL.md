@@ -351,8 +351,9 @@ cat node_modules/@sigma-auth/better-auth-plugin/package.json | grep version
 ## Security Considerations
 
 - **Environment Variables**: Never expose `SIGMA_MEMBER_PRIVATE_KEY` to the client. It is required only on the server for signing token exchange requests.
-- **Token Storage**: Never put tokens in `localStorage`. Keep only the newest refresh token: using an old one again ends all of that person's sign-ins to your app, on every device.
+- **Token Storage**: In Mode A, store tokens securely (avoid `localStorage` for refresh tokens in production).
 - **Same-Domain Sessions**: `useSession` only works when your auth server is on the same domain (Mode B).
+- **Refresh tokens**: Keep only the newest. Using an old one again ends all of that person's sign-ins to your app, on every device.
 - **PKCE**: The client plugin automatically handles PKCE (Proof Key for Code Exchange) for secure OAuth flows.
 
 ## BRC-100 Wallet Compatibility
