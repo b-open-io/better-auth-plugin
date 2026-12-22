@@ -27,13 +27,20 @@ interface BootOptions {
 	rewriteResource?: { from: string; to: string };
 	/** Services the provider knows, with no per-client link required. */
 	resources?: string[];
+	/** Official grants left to Better Auth by the plugin option. */
+	additionalGrantTypes?: readonly "client_credentials"[];
 }
 
 async function boot(option: "on" | "off", extra: BootOptions = {}) {
 	const publicIds = new Set<string>();
+	const betterAuthIds = new Set<string>();
 	const resolver: SigmaProviderOptions["resolveOAuthClientAuthentication"] =
 		async (clientId) =>
-			publicIds.has(clientId) ? "standard-public" : "sigma-signed";
+			publicIds.has(clientId)
+				? "standard-public"
+				: betterAuthIds.has(clientId)
+					? "better-auth-client"
+					: "sigma-signed";
 	const db: Record<string, Row[]> = {};
 	for (const model of [
 		"user",
@@ -90,9 +97,14 @@ async function boot(option: "on" | "off", extra: BootOptions = {}) {
 					enforcePerClientResources: false,
 				}),
 			}),
-			sigmaProvider(
-				option === "on" ? { resolveOAuthClientAuthentication: resolver } : {},
-			),
+			sigmaProvider({
+				...(option === "on" && {
+					resolveOAuthClientAuthentication: resolver,
+				}),
+				...(extra.additionalGrantTypes && {
+					additionalGrantTypes: extra.additionalGrantTypes,
+				}),
+			}),
 		],
 	});
 	const context = await auth.$context;
@@ -127,7 +139,10 @@ async function boot(option: "on" | "off", extra: BootOptions = {}) {
 		.map((c) => c.split(";")[0])
 		.join("; ");
 
-	async function register(method: string) {
+	async function register(
+		method: string,
+		grantTypes: string[] = ["authorization_code", "refresh_token"],
+	) {
 		const response = await call("/oauth2/register", {
 			method: "POST",
 			headers: { "content-type": "application/json" },
@@ -136,15 +151,16 @@ async function boot(option: "on" | "off", extra: BootOptions = {}) {
 				application_type: "native",
 				redirect_uris: [CALLBACK],
 				token_endpoint_auth_method: method,
-				grant_types: ["authorization_code", "refresh_token"],
+				grant_types: grantTypes,
 				response_types: ["code"],
 				scope: "openid profile offline_access",
 			}),
 		});
-		return (await response.json()) as {
+		const reg = (await response.json()) as {
 			client_id: string;
 			client_secret?: string;
 		};
+		return reg;
 	}
 	async function authorizationCode(
 		clientId: string,
@@ -250,6 +266,17 @@ async function boot(option: "on" | "off", extra: BootOptions = {}) {
 		}
 		return key;
 	}
+	/** Registration refuses client_credentials unauthenticated; set it on the stored row. */
+	async function allowGrant(clientId: string, grant: string) {
+		await context.adapter.update({
+			model: "oauthClient",
+			where: [{ field: "clientId", value: clientId }],
+			update: {
+				grantTypes: ["authorization_code", "refresh_token", grant],
+				clientCredentialsScopes: ["profile"],
+			},
+		});
+	}
 	async function keyExistingApp(clientId: string) {
 		const key = PrivateKey.fromRandom();
 		await context.adapter.update({
@@ -264,6 +291,7 @@ async function boot(option: "on" | "off", extra: BootOptions = {}) {
 	}
 	return {
 		publicIds,
+		betterAuthIds,
 		register,
 		authorizationCode,
 		post,
@@ -274,6 +302,8 @@ async function boot(option: "on" | "off", extra: BootOptions = {}) {
 		enc,
 		keyedApp,
 		keyExistingApp,
+		allowGrant,
+		call,
 	};
 }
 
@@ -624,3 +654,179 @@ for (const grant of ["authorization_code", "refresh_token"] as const) {
 		});
 	});
 }
+
+for (const grant of ["authorization_code", "refresh_token"] as const) {
+	describe(`real oauth-provider, ${grant}: "better-auth-client" mode`, () => {
+		/** An app with a secret and no Bitcoin key or owner. */
+		async function secretApp(
+			method: "client_secret_basic" | "client_secret_post",
+		) {
+			const h = await boot("on");
+			const app = await h.register(method);
+			const secret = app.client_secret as string;
+			const credentials = (id: string) =>
+				method === "client_secret_basic"
+					? { headers: h.basic(id, secret), form: {} }
+					: { headers: {}, form: { client_secret: secret } };
+			async function form(id: string) {
+				const code = await h.authorizationCode(id);
+				const first = h.codeForm(id, code);
+				if (grant === "authorization_code") return first;
+				const c = credentials(id);
+				const exchanged = await h.post(
+					h.enc({ ...first, ...c.form }),
+					c.headers,
+				);
+				if (!exchanged.refresh)
+					throw new Error(
+						`control failed: ${exchanged.error} ${exchanged.description}`,
+					);
+				return h.refreshForm(id, exchanged.refresh);
+			}
+			return { h, app, secret, credentials, form };
+		}
+
+		for (const method of [
+			"client_secret_basic",
+			"client_secret_post",
+		] as const) {
+			test(`${method}: refused until the server says so, then Better Auth authenticates it`, async () => {
+				const { h, app, credentials, form } = await secretApp(method);
+				const c = credentials(app.client_id);
+				// No mode: the Bitcoin signature is still required, and this app has no key.
+				const first = h.codeForm(
+					app.client_id,
+					await h.authorizationCode(app.client_id),
+				);
+				const before = await h.post(h.enc({ ...first, ...c.form }), c.headers);
+				expect(before.ok).toBe(false);
+				h.betterAuthIds.add(app.client_id);
+				const live = await form(app.client_id);
+				const after = await h.post(h.enc({ ...live, ...c.form }), c.headers);
+				expect({ ok: after.ok, d: after.description }).toEqual({
+					ok: true,
+					d: undefined,
+				});
+			});
+		}
+
+		test("a wrong secret is still refused by Better Auth", async () => {
+			const { h, app, form } = await secretApp("client_secret_basic");
+			h.betterAuthIds.add(app.client_id);
+			const sent = await form(app.client_id);
+			const result = await h.post(
+				h.enc(sent),
+				h.basic(app.client_id, "not-the-secret"),
+			);
+			expect(result.ok).toBe(false);
+		});
+
+		test("an app with a Bitcoin key can never use it", async () => {
+			const { h, app, credentials, form } = await secretApp(
+				"client_secret_basic",
+			);
+			await h.keyExistingApp(app.client_id);
+			h.betterAuthIds.add(app.client_id);
+			const sent = await form(app.client_id).catch(() => undefined);
+			// Its code exchange needs a signature, so the control step may itself refuse.
+			if (sent) {
+				const c = credentials(app.client_id);
+				expect((await h.post(h.enc(sent), c.headers)).ok).toBe(false);
+			}
+		});
+
+		test("another client named in the Basic header, the form or an assertion is refused", async () => {
+			const { h, app, credentials, form } = await secretApp(
+				"client_secret_basic",
+			);
+			h.betterAuthIds.add(app.client_id);
+			const other = await h.register("client_secret_basic");
+			const sent = await form(app.client_id);
+			const c = credentials(app.client_id);
+			const body = h.enc(sent);
+			const header = await h.post(
+				body,
+				h.basic(other.client_id, other.client_secret as string),
+			);
+			expect(header.ok).toBe(false);
+			const twice = await h.post(
+				`client_id=${other.client_id}&${body}`,
+				c.headers,
+			);
+			expect(twice.ok).toBe(false);
+			const jwt = (claims: object) =>
+				`${Buffer.from("{}").toString("base64url")}.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.x`;
+			const assertion = await h.post(
+				`${body}&client_assertion_type=urn%3Aietf%3Aparams%3Aoauth%3Aclient-assertion-type%3Ajwt-bearer&client_assertion=${jwt({ iss: other.client_id, sub: other.client_id })}`,
+				c.headers,
+			);
+			expect(assertion.ok).toBe(false);
+		});
+	});
+}
+
+describe("real oauth-provider: token requests and grant types", () => {
+	test("a request with no body is a 400, not a crash", async () => {
+		const h = await boot("on");
+		const statuses: Record<string, number> = {};
+		for (const [name, body, headers] of [
+			["empty form", "", FORM],
+			["empty json object", "{}", { "content-type": "application/json" }],
+			["json null", "null", { "content-type": "application/json" }],
+		] as const) {
+			statuses[name] = (await h.post(body, { ...headers })).status;
+		}
+		// No content type and no body at all: the case that used to be a 500.
+		statuses["no content type"] = (
+			await h.call(TOKEN, { method: "POST" })
+		).status;
+		expect(statuses).toEqual({
+			"no content type": 400,
+			"empty form": 400,
+			// Better Auth's token endpoint takes forms only and refuses these itself.
+			"empty json object": 415,
+			"json null": 415,
+		});
+	});
+
+	test("other grants are refused by default", async () => {
+		const h = await boot("on");
+		const app = await h.register("client_secret_basic");
+		await h.allowGrant(app.client_id, "client_credentials");
+		h.betterAuthIds.add(app.client_id);
+		const result = await h.post(
+			h.enc({ grant_type: "client_credentials", client_id: app.client_id }),
+			h.basic(app.client_id, app.client_secret as string),
+		);
+		expect(result.ok).toBe(false);
+		expect(result.error).toBe("unsupported_grant_type");
+	});
+
+	test("a named official grant is left to Better Auth for an app it may authenticate", async () => {
+		const h = await boot("on", {
+			additionalGrantTypes: ["client_credentials"],
+		});
+		const app = await h.register("client_secret_basic");
+		await h.allowGrant(app.client_id, "client_credentials");
+		const request = () =>
+			h.post(
+				h.enc({ grant_type: "client_credentials", client_id: app.client_id }),
+				h.basic(app.client_id, app.client_secret as string),
+			);
+		// Not classified: still needs a Bitcoin signature.
+		expect((await request()).ok).toBe(false);
+		h.betterAuthIds.add(app.client_id);
+		const served = await request();
+		expect({ ok: served.ok, e: served.error, d: served.description }).toEqual({
+			ok: true,
+			e: undefined,
+			d: undefined,
+		});
+		// A grant that was not named stays refused.
+		const other = await h.post(
+			h.enc({ grant_type: "password", client_id: app.client_id }),
+			h.basic(app.client_id, app.client_secret as string),
+		);
+		expect(other.error).toBe("unsupported_grant_type");
+	});
+});

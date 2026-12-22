@@ -18,6 +18,7 @@ import { z } from "zod";
 import { sha256Base64UrlNoPad } from "../utils/webcrypto.js";
 import { assertBasicHeaderNamesThisClient } from "./basic-header-client.js";
 import {
+	betterAuthClientMayProceed,
 	type ResolveOAuthClientAuthentication,
 	standardPublicMayProceed,
 	type TokenRequestView,
@@ -105,10 +106,29 @@ export interface SigmaProviderOptions {
 	syncProfileToUser?: boolean;
 
 	/** Opt-in, off by default. Server-owned policy only: omitted or unknown modes
-	 * retain Bitcoin signatures. "standard-public" must come from the server's own
-	 * record of how the client registered, never from request metadata or a missing
-	 * key. Applies only to an enabled client with no secret, key or owner. */
+	 * retain Bitcoin signatures. A mode must come from the server's own record of
+	 * how the client registered, never from request metadata or a missing key.
+	 *
+	 * - "standard-public": an enabled client with no secret, key or owner; Better
+	 *   Auth authenticates it (PKCE) without a Bitcoin signature.
+	 * - "better-auth-client": an enabled client with no Bitcoin key and no owner
+	 *   that has a client secret or its own registered key set (a token endpoint
+	 *   method other than "none"); Better Auth checks those credentials. A client
+	 *   with a Bitcoin key or an owner can never have this mode.
+	 *
+	 * In both, the request must name only that one client everywhere Better Auth
+	 * reads it from; otherwise the Bitcoin signature is required as before. */
 	resolveOAuthClientAuthentication?: ResolveOAuthClientAuthentication;
+
+	/**
+	 * Official grant types, beyond `authorization_code` and `refresh_token`, to
+	 * leave to Better Auth's own token endpoint. Default none: any other
+	 * `grant_type` is refused. Today only `"client_credentials"` is official. A
+	 * named grant still needs the client's authentication (a Bitcoin signature or
+	 * a mode from `resolveOAuthClientAuthentication`); naming it here also needs
+	 * the grant enabled in the OAuth provider's own `grantTypes` and on the client.
+	 */
+	additionalGrantTypes?: readonly "client_credentials"[];
 
 	/**
 	 * Optional BAP (Bitcoin Attestation Protocol) ID resolver
@@ -596,227 +616,149 @@ export const sigmaProvider = (
 				{
 					matcher: (ctx) => ctx.path === "/oauth2/token",
 					handler: createAuthMiddleware(async (ctx) => {
-						const body = ctx.body as Record<string, unknown>;
-						const grantType = body.grant_type as string;
-
-						// Handle authorization_code grant type (exchange code for token)
-						if (grantType === "authorization_code") {
-							// Get client_id from request body
-							const clientId = body.client_id as string;
-							if (!clientId) {
-								throw new APIError("BAD_REQUEST", {
-									error: "invalid_request",
-									error_description: "Missing client_id in request body",
-								});
-							}
-
-							// Lookup OAuth client by client_id
-							const clients = await ctx.context.adapter.findMany({
-								model: "oauthClient",
-								where: [{ field: "clientId", value: clientId }],
+						// A token request with no readable body is a client error, not a crash.
+						const body = ctx.body;
+						if (!body || typeof body !== "object" || Array.isArray(body)) {
+							throw new APIError("BAD_REQUEST", {
+								error: "invalid_request",
+								error_description: "Missing request body",
 							});
+						}
+						const fields = body as Record<string, unknown>;
+						const grantType =
+							typeof fields.grant_type === "string"
+								? fields.grant_type
+								: undefined;
 
-							if (clients.length === 0) {
-								throw new APIError("UNAUTHORIZED", {
-									error: "invalid_client",
-									error_description: `OAuth client not registered: ${clientId}`,
-								});
-							}
-
-							const client = clients[0] as OAuthClient;
-							assertBasicHeaderNamesThisClient(
-								ctx.headers,
-								ctx.request?.headers,
-								clientId,
-							);
-							if (
-								await standardPublicMayProceed(
-									ctx as unknown as TokenRequestView,
-									clients[0],
-									options?.resolveOAuthClientAuthentication,
-								)
-							) {
-								return; // Better Auth still validates PKCE, grant, redirect, scopes and tokens.
-							}
-
-							// Validate client authentication via Bitcoin signature
-							const headers = new Headers(ctx.headers || {});
-							const authToken = headers.get("x-auth-token");
-
-							if (!authToken) {
-								throw new APIError("UNAUTHORIZED", {
-									error: "invalid_client",
-									error_description:
-										"Missing X-Auth-Token header for client authentication",
-								});
-							}
-
-							// Parse the auth token to extract pubkey
-							const parsed = parseAuthToken(authToken);
-							if (!parsed?.pubkey) {
-								throw new APIError("UNAUTHORIZED", {
-									error: "invalid_client",
-									error_description:
-										"Invalid Bitcoin auth token format - unable to extract pubkey",
-								});
-							}
-
-							// Verify the pubkey from signature matches the client's registered key
-							const expectedPubkey = client.accountPubkey;
-							if (!expectedPubkey) {
-								throw new APIError("UNAUTHORIZED", {
-									error: "invalid_client",
-									error_description: `Client ${clientId} has no account pubkey configured`,
-								});
-							}
-
-							if (parsed.pubkey !== expectedPubkey) {
-								throw new APIError("UNAUTHORIZED", {
-									error: "invalid_client",
-									error_description:
-										"Signature pubkey does not match registered member key - check SIGMA_ACCOUNT_PRIVATE_KEY matches the public key registered for this OAuth client",
-								});
-							}
-
-							// Verify the Bitcoin signature over exactly what the library will read.
-							const isValid = await verifySignedRequest(
-								authToken,
-								parsed.timestamp,
-								ctx as unknown as SignedBodyView,
-							);
-							if (!isValid) {
-								throw new APIError("UNAUTHORIZED", {
-									error: "invalid_client",
-									error_description:
-										"Bitcoin signature verification failed - signature expired or request body was modified",
-								});
-							}
-
-							debug.log(
-								`Client authenticated via Bitcoin signature (clientId: ${clientId})`,
-							);
-
-							// Nothing to return: the body already carries this client_id, and
-							// returning a copy of ctx would overwrite changes that earlier hooks
-							// made to the request (for example a corrected resource address).
-							return;
+						// Only the two grants Sigma apps use, plus any official grant the
+						// server names. Everything else is refused here.
+						const extraGrants: readonly string[] =
+							options?.additionalGrantTypes ?? [];
+						if (
+							grantType !== "authorization_code" &&
+							grantType !== "refresh_token" &&
+							!(grantType && extraGrants.includes(grantType))
+						) {
+							throw new APIError("BAD_REQUEST", {
+								error: "unsupported_grant_type",
+								error_description: `Unsupported grant_type: ${String(grantType)}`,
+							});
 						}
 
-						// Handle refresh_token grant type
-						if (grantType === "refresh_token") {
-							const refreshToken = body.refresh_token as string;
-
-							if (!refreshToken) {
-								throw new APIError("BAD_REQUEST", {
-									error: "invalid_request",
-									error_description: "Missing refresh_token",
-								});
-							}
-
-							// Get client_id from request body
-							const clientId = body.client_id as string;
-							if (!clientId) {
-								throw new APIError("BAD_REQUEST", {
-									error: "invalid_request",
-									error_description: "Missing client_id in request body",
-								});
-							}
-
-							// Lookup OAuth client by client_id
-							const clients = await ctx.context.adapter.findMany({
-								model: "oauthClient",
-								where: [{ field: "clientId", value: clientId }],
+						if (
+							grantType === "refresh_token" &&
+							typeof fields.refresh_token !== "string"
+						) {
+							throw new APIError("BAD_REQUEST", {
+								error: "invalid_request",
+								error_description: "Missing refresh_token",
 							});
-
-							if (clients.length === 0) {
-								throw new APIError("UNAUTHORIZED", {
-									error: "invalid_client",
-									error_description: `OAuth client not registered: ${clientId}`,
-								});
-							}
-
-							const client = clients[0] as OAuthClient;
-							assertBasicHeaderNamesThisClient(
-								ctx.headers,
-								ctx.request?.headers,
-								clientId,
-							);
-							if (
-								await standardPublicMayProceed(
-									ctx as unknown as TokenRequestView,
-									clients[0],
-									options?.resolveOAuthClientAuthentication,
-								)
-							) {
-								return; // Better Auth still validates PKCE, grant, redirect, scopes and tokens.
-							}
-
-							// Validate client signature first
-							const headers = new Headers(ctx.headers || {});
-							const authToken = headers.get("x-auth-token");
-
-							if (!authToken) {
-								throw new APIError("UNAUTHORIZED", {
-									error: "invalid_client",
-									error_description:
-										"Missing X-Auth-Token header for client authentication",
-								});
-							}
-
-							const parsed = parseAuthToken(authToken);
-							if (!parsed?.pubkey) {
-								throw new APIError("UNAUTHORIZED", {
-									error: "invalid_client",
-									error_description:
-										"Invalid Bitcoin auth token format - unable to extract pubkey",
-								});
-							}
-
-							const expectedPubkey = client.accountPubkey;
-							if (!expectedPubkey) {
-								throw new APIError("UNAUTHORIZED", {
-									error: "invalid_client",
-									error_description: `Client ${clientId} has no account pubkey configured`,
-								});
-							}
-
-							if (parsed.pubkey !== expectedPubkey) {
-								throw new APIError("UNAUTHORIZED", {
-									error: "invalid_client",
-									error_description:
-										"Signature pubkey does not match registered member key - check SIGMA_ACCOUNT_PRIVATE_KEY matches the public key registered for this OAuth client",
-								});
-							}
-
-							// Verify the Bitcoin signature over exactly what the library will read.
-							const isValid = await verifySignedRequest(
-								authToken,
-								parsed.timestamp,
-								ctx as unknown as SignedBodyView,
-							);
-							if (!isValid) {
-								throw new APIError("UNAUTHORIZED", {
-									error: "invalid_client",
-									error_description:
-										"Bitcoin signature verification failed - signature expired or request body was modified",
-								});
-							}
-
-							debug.log(
-								`Token refresh: client authenticated via Bitcoin signature (clientId: ${clientId})`,
-							);
-
-							// Nothing to return: the body already carries this client_id, and
-							// returning a copy of ctx would overwrite changes that earlier hooks
-							// made to the request (for example a corrected resource address).
-							return;
 						}
 
-						// Unknown grant type
-						throw new APIError("BAD_REQUEST", {
-							error: "unsupported_grant_type",
-							error_description: `Unsupported grant_type: ${grantType}`,
+						const clientId = fields.client_id;
+						if (typeof clientId !== "string" || !clientId) {
+							throw new APIError("BAD_REQUEST", {
+								error: "invalid_request",
+								error_description: "Missing client_id in request body",
+							});
+						}
+
+						// Lookup OAuth client by client_id
+						const clients = await ctx.context.adapter.findMany({
+							model: "oauthClient",
+							where: [{ field: "clientId", value: clientId }],
 						});
+
+						if (clients.length === 0) {
+							throw new APIError("UNAUTHORIZED", {
+								error: "invalid_client",
+								error_description: `OAuth client not registered: ${clientId}`,
+							});
+						}
+
+						const client = clients[0] as OAuthClient;
+						assertBasicHeaderNamesThisClient(
+							ctx.headers,
+							ctx.request?.headers,
+							clientId,
+						);
+						const view = ctx as unknown as TokenRequestView;
+						// Better Auth still validates PKCE, grant, redirect, scopes and tokens
+						// (and, for "better-auth-client", the client's own credentials).
+						if (
+							(await standardPublicMayProceed(
+								view,
+								clients[0],
+								options?.resolveOAuthClientAuthentication,
+							)) ||
+							(await betterAuthClientMayProceed(
+								view,
+								clients[0],
+								options?.resolveOAuthClientAuthentication,
+							))
+						) {
+							return;
+						}
+
+						// Validate client authentication via Bitcoin signature
+						const headers = new Headers(ctx.headers || {});
+						const authToken = headers.get("x-auth-token");
+
+						if (!authToken) {
+							throw new APIError("UNAUTHORIZED", {
+								error: "invalid_client",
+								error_description:
+									"Missing X-Auth-Token header for client authentication",
+							});
+						}
+
+						// Parse the auth token to extract pubkey
+						const parsed = parseAuthToken(authToken);
+						if (!parsed?.pubkey) {
+							throw new APIError("UNAUTHORIZED", {
+								error: "invalid_client",
+								error_description:
+									"Invalid Bitcoin auth token format - unable to extract pubkey",
+							});
+						}
+
+						// Verify the pubkey from signature matches the client's registered key
+						const expectedPubkey = client.accountPubkey;
+						if (!expectedPubkey) {
+							throw new APIError("UNAUTHORIZED", {
+								error: "invalid_client",
+								error_description: `Client ${clientId} has no account pubkey configured`,
+							});
+						}
+
+						if (parsed.pubkey !== expectedPubkey) {
+							throw new APIError("UNAUTHORIZED", {
+								error: "invalid_client",
+								error_description:
+									"Signature pubkey does not match registered member key - check SIGMA_ACCOUNT_PRIVATE_KEY matches the public key registered for this OAuth client",
+							});
+						}
+
+						// Verify the Bitcoin signature over exactly what the library will read.
+						const isValid = await verifySignedRequest(
+							authToken,
+							parsed.timestamp,
+							ctx as unknown as SignedBodyView,
+						);
+						if (!isValid) {
+							throw new APIError("UNAUTHORIZED", {
+								error: "invalid_client",
+								error_description:
+									"Bitcoin signature verification failed - signature expired or request body was modified",
+							});
+						}
+
+						debug.log("Client authenticated via Bitcoin signature");
+
+						// Nothing to return: the body already carries this client_id, and
+						// returning a copy of ctx would overwrite changes that earlier hooks
+						// made to the request (for example a corrected resource address).
+						return;
 					}),
 				},
 			],
