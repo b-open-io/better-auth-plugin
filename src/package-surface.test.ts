@@ -219,6 +219,7 @@ const ENTRY_EXTRAS: Record<string, string[]> = {
 	"./next": [],
 	"./payload": [],
 	"./provider": ["@bsv/sdk", "@neondatabase/serverless"],
+	"./provider/bitcoin-client-authentication": ["@better-auth/oauth-provider"],
 	"./agent": ["@bsv/sdk"],
 };
 

@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **The Bitcoin account signature as a Better Auth client authentication method.** `@sigma-auth/better-auth-plugin/provider/bitcoin-client-authentication` exports `sigmaBitcoinClientAuthentication()`, a companion plugin that registers the method through `extendOAuthProvider` from `@better-auth/oauth-provider` (now an optional peer, `^1.7.31`). An app registered with `token_endpoint_auth_method` `urn:sigma-auth:params:oauth:client-assertion-type:bitcoin-signature` sends `client_assertion_type` and `client_assertion` (RFC 7523) signed with its account key. Better Auth refuses any other method for that app, and `consumeClientAssertion` binds the endpoint audience, a lifetime of at most 300 seconds and a single-use `jti`.
+- `/server` exports `createBitcoinClientAssertion`, and `exchangeCodeForTokens` takes `clientAuthentication: "bitcoin-assertion"`. The default is still `"x-auth-token"`. Switch only after Sigma has moved your app to the new method; until then Sigma refuses the assertion.
+
+### Changed
+- **Standard apps no longer need the resolver.** With no `resolveOAuthClientAuthentication` set, the token hook leaves an app with no account key and no owner to Better Auth, which checks the method it registered: PKCE, a client secret or its own keys. The request must still name only that client everywhere Better Auth reads one. A `"none"` row that holds a secret, and an app with a key or an owner, still need the Bitcoin signature. **Upgrading without a resolver: apps with no key and no owner, including ones registered through `/oauth2/register`, start getting tokens.** With a resolver set, it acts only as a deny policy: such an app is left to Better Auth only when the resolver returns the mode that matches its row (`"standard-public"` for `none`, `"better-auth-client"` otherwise), and a throw fails the request. It gates assertion requests too: the client is the one `client_id` names, or the assertion's `iss` and `sub` (which must agree), and only `"better-auth-client"` lets the assertion through. Any other answer, or a throw, is `invalid_client`.
+- **Basic without `client_id`.** A request with no `client_id` in the form takes its client from the `Authorization: Basic` header, the way Better Auth reads it. Before, it was refused with "Missing client_id in request body".
+- The token hook leaves a request to Better Auth only when it carries a non-empty `client_assertion` of a type Better Auth checks (`jwt-bearer` or the Bitcoin method). Better Auth then refuses any client not registered for that method. An app stored as `none` with an account key or owner is never left to Better Auth this way. Empty, partial or unknown assertion fields, which Better Auth ignores, get the hook's usual checks. Requests without an assertion are checked exactly as before.
+
 ## 0.0.104
 
 One release for everything below; it includes the unreleased work after 0.0.103.

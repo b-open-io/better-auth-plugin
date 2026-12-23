@@ -1,4 +1,8 @@
 import { getAuthToken } from "bitcoin-auth";
+import {
+	BITCOIN_CLIENT_ASSERTION_TYPE,
+	createBitcoinClientAssertion,
+} from "../shared/bitcoin-client-assertion.js";
 import type { SigmaUserInfo } from "../types/index.js";
 
 // Re-export types for convenience
@@ -26,7 +30,20 @@ export interface TokenExchangeOptions {
 	accountPrivateKey: string;
 	codeVerifier?: string;
 	issuerUrl?: string;
+	/**
+	 * How the app proves itself at the token endpoint.
+	 * - "x-auth-token" (default): the signed X-Auth-Token header over the body.
+	 * - "bitcoin-assertion": an RFC 7523 client assertion signed with the same
+	 *   key. Use it only once Sigma has registered the app for
+	 *   BITCOIN_CLIENT_ASSERTION_TYPE; until then Sigma refuses it.
+	 */
+	clientAuthentication?: "x-auth-token" | "bitcoin-assertion";
 }
+
+export {
+	BITCOIN_CLIENT_ASSERTION_TYPE,
+	createBitcoinClientAssertion,
+} from "../shared/bitcoin-client-assertion.js";
 
 export interface TokenExchangeResult {
 	user: SigmaUserInfo;
@@ -88,6 +105,7 @@ export async function exchangeCodeForTokens(
 		accountPrivateKey,
 		codeVerifier,
 		issuerUrl = "https://auth.sigmaidentity.com",
+		clientAuthentication = "x-auth-token",
 	} = options;
 
 	// Build token request body
@@ -102,24 +120,35 @@ export async function exchangeCodeForTokens(
 		bodyParams.code_verifier = codeVerifier;
 	}
 
+	const tokenEndpoint = `${issuerUrl}/api/auth/oauth2/token`;
+	const headers: Record<string, string> = {
+		"Content-Type": "application/x-www-form-urlencoded",
+	};
+	if (clientAuthentication === "bitcoin-assertion") {
+		bodyParams.client_assertion_type = BITCOIN_CLIENT_ASSERTION_TYPE;
+		bodyParams.client_assertion = createBitcoinClientAssertion({
+			clientId,
+			accountPrivateKey,
+			audience: tokenEndpoint,
+		});
+	}
+
 	const requestBody = new URLSearchParams(bodyParams).toString();
 
-	// Create signed auth token using bitcoin-auth
-	// CRITICAL: Must include body in signature to prevent request tampering
-	// Path must match what the server expects: /api/auth/oauth2/token
-	const authToken = getAuthToken({
-		privateKeyWif: accountPrivateKey,
-		requestPath: "/api/auth/oauth2/token",
-		body: requestBody,
-	});
+	if (clientAuthentication === "x-auth-token") {
+		// The signature covers the body, so no field can be changed in transit.
+		// Path must match what the server expects: /api/auth/oauth2/token
+		headers["X-Auth-Token"] = getAuthToken({
+			privateKeyWif: accountPrivateKey,
+			requestPath: "/api/auth/oauth2/token",
+			body: requestBody,
+		});
+	}
 
 	// Exchange code for tokens
-	const tokenResponse = await fetch(`${issuerUrl}/api/auth/oauth2/token`, {
+	const tokenResponse = await fetch(tokenEndpoint, {
 		method: "POST",
-		headers: {
-			"Content-Type": "application/x-www-form-urlencoded",
-			"X-Auth-Token": authToken,
-		},
+		headers,
 		body: requestBody,
 	});
 

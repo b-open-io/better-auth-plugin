@@ -14,12 +14,17 @@ import {
 } from "better-auth/plugins/organization";
 import { parseAuthToken, verifyAuthToken } from "bitcoin-auth";
 import { z } from "zod";
+import { BITCOIN_CLIENT_ASSERTION_TYPE } from "../shared/bitcoin-client-assertion.js";
 import { sha256Base64UrlNoPad } from "../utils/webcrypto.js";
-import { assertBasicHeaderNamesThisClient } from "./basic-header-client.js";
 import {
-	betterAuthClientMayProceed,
+	assertBasicHeaderNamesThisClient,
+	basicHeaderClientId,
+} from "./basic-header-client.js";
+import {
+	assertedClientId,
 	type ResolveOAuthClientAuthentication,
-	standardPublicMayProceed,
+	requestActsOnlyAsClient,
+	requestNamesOnlyThisClient,
 	type TokenRequestView,
 } from "./oauth-client-authentication.js";
 import {
@@ -34,6 +39,24 @@ import {
  * `@better-auth/utils`, which is a transitive package of `better-auth` and is
  * not resolvable under strict (non-flattened) installs.
  */
+/** RFC 7523's assertion type, the one Better Auth's private_key_jwt reads. */
+const JWT_BEARER_ASSERTION_TYPE =
+	"urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
+
+/** A deep, frozen copy of a stored row: a resolver can read it but change nothing. */
+function frozenCopy(
+	row: Record<string, unknown>,
+): Readonly<Record<string, unknown>> {
+	const freeze = (value: unknown): unknown => {
+		if (value && typeof value === "object" && !Object.isFrozen(value)) {
+			Object.freeze(value);
+			for (const inner of Object.values(value)) freeze(inner);
+		}
+		return value;
+	};
+	return freeze(structuredClone(row)) as Readonly<Record<string, unknown>>;
+}
+
 const hashToken = (token: string): Promise<string> =>
 	sha256Base64UrlNoPad(token);
 
@@ -108,19 +131,22 @@ export interface SigmaProviderOptions {
 	 */
 	syncProfileToUser?: boolean;
 
-	/** Opt-in, off by default. Server-owned policy only: omitted or unknown modes
-	 * retain Bitcoin signatures. A mode must come from the server's own record of
-	 * how the client registered, never from request metadata or a missing key.
-	 *
-	 * - "standard-public": an enabled client with no secret, key or owner; Better
-	 *   Auth authenticates it (PKCE) without a Bitcoin signature.
-	 * - "better-auth-client": an enabled client with no Bitcoin key and no owner
-	 *   that has a client secret or its own registered key set (a token endpoint
-	 *   method other than "none"); Better Auth checks those credentials. A client
-	 *   with a Bitcoin key or an owner can never have this mode.
-	 *
-	 * In both, the request must name only that one client everywhere Better Auth
-	 * reads it from; otherwise the Bitcoin signature is required as before. */
+	/**
+	 * Optional deny policy, server-owned. Without it, an app with no account key
+	 * and no owner is left to Better Auth, which checks the method it registered
+	 * (PKCE, a client secret or its own keys). With it, such an app is left to
+	 * Better Auth only when the resolver returns the mode matching its row:
+	 * "standard-public" for a "none" row, "better-auth-client" for any other.
+	 * Any other answer keeps the Bitcoin signature requirement, and a throw fails
+	 * the request. The resolver gates every path, assertions included: a request
+	 * with a client assertion is judged for the client its client_id names, or
+	 * with none, the client its iss and sub name (they must agree with each other
+	 * and with client_id). Only "better-auth-client" lets such an app's assertion
+	 * through; any other answer or a throw is invalid_client. Apps registered for
+	 * the Bitcoin assertion method are checked by Better Auth against their own
+	 * key. An app with an account key or an owner always needs its signature. A mode must come from the server's own record of how the client
+	 * registered, never from request metadata.
+	 */
 	resolveOAuthClientAuthentication?: ResolveOAuthClientAuthentication;
 
 	/**
@@ -654,7 +680,84 @@ export const sigmaProvider = (
 							});
 						}
 
-						const clientId = fields.client_id;
+						// A client assertion Better Auth will check itself: both fields
+						// non-empty, of a type it has registered. Better Auth names the
+						// client from the assertion and refuses any client not registered
+						// for that method. Any other shape (empty, partial or unknown
+						// fields, which Better Auth ignores) gets the checks below.
+						const assertionToBetterAuth =
+							typeof fields.client_assertion === "string" &&
+							fields.client_assertion.length > 0 &&
+							(fields.client_assertion_type === JWT_BEARER_ASSERTION_TYPE ||
+								fields.client_assertion_type === BITCOIN_CLIENT_ASSERTION_TYPE);
+						const resolve = options?.resolveOAuthClientAuthentication;
+						const bodyNamesNoClient =
+							fields.client_id === undefined || fields.client_id === "";
+						if (assertionToBetterAuth) {
+							// The client is the body's client_id, or the assertion's iss and
+							// sub (unverified, only to choose the row judged here; Better Auth
+							// then verifies the assertion against that same client).
+							const asserted = assertedClientId(
+								fields.client_assertion_type as string,
+								fields.client_assertion as string,
+							);
+							if (
+								!asserted ||
+								(!bodyNamesNoClient && fields.client_id !== asserted)
+							)
+								throw new APIError("UNAUTHORIZED", {
+									error: "invalid_client",
+									error_description:
+										"client_id and the client assertion must name the same client",
+								});
+							const found = await ctx.context.adapter.findMany({
+								model: "oauthClient",
+								where: [{ field: "clientId", value: asserted }],
+							});
+							const asRow = found[0] as Record<string, unknown> | undefined;
+							if (!asRow)
+								throw new APIError("UNAUTHORIZED", {
+									error: "invalid_client",
+									error_description: `OAuth client not registered: ${asserted}`,
+								});
+							const refuse = (): never => {
+								throw new APIError("UNAUTHORIZED", {
+									error: "invalid_client",
+									error_description:
+										"client assertion is not accepted for this client",
+								});
+							};
+							// An app on the Bitcoin method: Better Auth checks the Bitcoin
+							// assertion against the row's own key. Nothing else is accepted.
+							if (
+								asRow.tokenEndpointAuthMethod === BITCOIN_CLIENT_ASSERTION_TYPE
+							) {
+								if (
+									fields.client_assertion_type === BITCOIN_CLIENT_ASSERTION_TYPE
+								)
+									return;
+								refuse();
+							}
+							// Any other app with a Bitcoin key or an owner proves itself with
+							// its signature, never with an assertion.
+							if (asRow.accountPubkey || asRow.ownerBapId) refuse();
+							if (!resolve) return;
+							let mode: unknown;
+							try {
+								mode = await resolve(asserted, frozenCopy(asRow));
+							} catch {
+								mode = undefined;
+							}
+							if (mode === "better-auth-client") return;
+							refuse();
+						}
+
+						// The client Better Auth will act as: the body's client_id, or with
+						// none, the one an Authorization Basic header names.
+						const clientId =
+							fields.client_id === undefined || fields.client_id === ""
+								? basicHeaderClientId(ctx.headers, ctx.request?.headers)
+								: fields.client_id;
 						if (typeof clientId !== "string" || !clientId) {
 							throw new APIError("BAD_REQUEST", {
 								error: "invalid_request",
@@ -682,21 +785,31 @@ export const sigmaProvider = (
 							clientId,
 						);
 						const view = ctx as unknown as TokenRequestView;
-						// Better Auth still validates PKCE, grant, redirect, scopes and tokens
-						// (and, for "better-auth-client", the client's own credentials).
+						// An app with no account key and no owner never signs with a Bitcoin
+						// key: Better Auth checks the method it registered. The request must
+						// name only this client everywhere Better Auth reads one, so the
+						// client judged here is the one Better Auth acts as. A public client
+						// may carry no other credential, and a "none" row holding a secret
+						// is never treated as public. A configured resolver can only deny:
+						// it must return the mode matching the row, and a throw fails the
+						// request.
+						const row = clients[0] as Record<string, unknown>;
+						const isPublic = row.tokenEndpointAuthMethod === "none";
 						if (
-							(await standardPublicMayProceed(
-								view,
-								clients[0],
-								options?.resolveOAuthClientAuthentication,
-							)) ||
-							(await betterAuthClientMayProceed(
-								view,
-								clients[0],
-								options?.resolveOAuthClientAuthentication,
-							))
+							!row.accountPubkey &&
+							!row.ownerBapId &&
+							!(isPublic && row.clientSecret) &&
+							(isPublic
+								? await requestNamesOnlyThisClient(view, clientId)
+								: await requestActsOnlyAsClient(view, clientId))
 						) {
-							return;
+							if (
+								!resolve ||
+								(await resolve(clientId, frozenCopy(row))) ===
+									(isPublic ? "standard-public" : "better-auth-client")
+							) {
+								return;
+							}
 						}
 
 						// Validate client authentication via Bitcoin signature
@@ -754,7 +867,7 @@ export const sigmaProvider = (
 
 						debug.log("Client authenticated via Bitcoin signature");
 
-						// Nothing to return: the body already carries this client_id, and
+						// Nothing to return: the request already names this client, and
 						// returning a copy of ctx would overwrite changes that earlier hooks
 						// made to the request (for example a corrected resource address).
 						return;

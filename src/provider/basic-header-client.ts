@@ -72,3 +72,24 @@ export function assertBasicHeaderNamesThisClient(
 		}
 	}
 }
+
+/**
+ * The client every Authorization Basic header on the request names, when they
+ * all decode and agree. Undefined when there is none, or any is unreadable or
+ * names another client.
+ */
+export function basicHeaderClientId(
+	headers: Headers | undefined | null,
+	requestHeaders: Headers | undefined | null,
+): string | undefined {
+	let named: string | undefined;
+	for (const source of [headers, requestHeaders]) {
+		const value = source?.get("authorization");
+		if (value === null || value === undefined) continue;
+		if (!/^basic\s/i.test(value)) return undefined;
+		const id = basicClientId(value);
+		if (!id || (named !== undefined && named !== id)) return undefined;
+		named = id;
+	}
+	return named;
+}

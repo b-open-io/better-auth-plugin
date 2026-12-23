@@ -903,15 +903,38 @@ that supplies identity claims itself (userinfo and `customIdTokenClaims` reading
 the grant's `referenceId`) can set `syncProfileToUser: false`; the provider then
 writes nothing to `user` and skips the profile read.
 
-### `resolveOAuthClientAuthentication` (opt-in, off by default)
+### When the token endpoint needs a Bitcoin signature
 
-Without this option every client of `POST /oauth2/token` (both `authorization_code` and `refresh_token`) must send a valid Bitcoin-signed `X-Auth-Token`. A server that also registers standard public OAuth clients (PKCE, no key) can classify them itself: return `"standard-public"` from `resolveOAuthClientAuthentication(clientId, client)` and the signature check is skipped for that client only; Better Auth still validates PKCE, the grant, redirect URI, scopes and tokens. Any other return value, a throw or a rejection keeps the signature requirement (a throw fails the request). The client must also be enabled, have `tokenEndpointAuthMethod: "none"`, no secret, no `accountPubkey` and no `ownerBapId`, whatever the resolver says. The signature is also kept whenever the request carries any other client authentication or names more than one client: an `Authorization` header of any scheme, `client_secret`, `client_assertion` or `client_assertion_type` (body, query or raw form), a `client_id` in the query or URL, or a repeated or differing `client_id` in the raw form. Better Auth acts as whichever of those it finds first, so only a request that names exactly the one client judged may skip the signature. The resolver receives a frozen copy of the row, is called on every request and must decide from the server's own record of how the client registered, never from request metadata.
+`POST /oauth2/token` covers both `authorization_code` and `refresh_token`. These rules hold whatever any option says:
 
-A second mode, `"better-auth-client"`, is for an app that has a client secret or its own registered key set (a token endpoint method other than `"none"`) but no Bitcoin key: it can never produce a signature, so without this mode it could never get a token. The signature check is skipped and Better Auth checks the client's own credentials. The client must be enabled and have no `accountPubkey` and no `ownerBapId`, whatever the resolver says, so an app with a Bitcoin key or an owner can never have it. The request must name only that client in the body, the raw form, a Basic header (decoded as Better Auth decodes it) and a `client_assertion`'s `iss`/`sub`; otherwise the signature is required.
+- **An app with an `accountPubkey` or an `ownerBapId`** sends a valid Bitcoin-signed `X-Auth-Token`. The one exception is an app registered for the Bitcoin assertion method (`/provider/bitcoin-client-authentication`): it sends that assertion instead, and Better Auth checks it against the app's own key. Such an app can never authenticate with a JWT assertion or a client secret.
+- **An app stored with `tokenEndpointAuthMethod: "none"` that also holds a client secret** needs the signature too.
+- **Any other app has no Bitcoin key,** so Better Auth checks the method it registered:
+  - PKCE for `"none"`;
+  - its client secret, sent in a Basic header (with or without `client_id` in the form) or in the form;
+  - its own keys (`private_key_jwt`).
+
+  This holds only when the request names that one client everywhere Better Auth reads one from:
+  - **For a public client:** the body, the raw form, the query, the URL and the `Authorization` header. The request may carry no other credential.
+  - **For any other client:** the body, the raw form, a Basic header (decoded as Better Auth decodes it), and the `iss` and `sub` of a `client_assertion`. `iss` and `sub` must be equal, and must match `client_id` when one is sent.
+
+  Otherwise the signature is required.
+
+### `resolveOAuthClientAuthentication` (optional deny policy)
+
+Without this option, the rules above decide. With it, an app with no key and no owner is left to Better Auth only when `resolveOAuthClientAuthentication(clientId, client)` returns the mode matching its stored row:
+- `"standard-public"` for a `"none"` row;
+- `"better-auth-client"` for any other method.
+
+Any other answer keeps the signature requirement, and a throw or rejection fails the request.
+
+The resolver gates every path for these apps, client assertions included. The one path it does not see is an app registered for the Bitcoin assertion method, which Better Auth checks against the app's own key. For a request with a client assertion, the client judged is the one `client_id` names, or, when there is none, the one the assertion's `iss` and `sub` name. `iss` and `sub` must be equal, and must match `client_id` when both are present; otherwise the request is refused with `invalid_client`. Only `"better-auth-client"` lets such an app's assertion through to Better Auth; any other answer, or a throw, is `invalid_client`. An app registered for the Bitcoin assertion method is checked by Better Auth against its own key. Without a resolver, assertions are left to Better Auth as described above.
+
+The resolver cannot let a keyed or owned app skip its signature. It receives a deep-frozen copy of the row, is called on every request, and must decide from the server's own record of how the client registered, never from request metadata.
 
 ### `additionalGrantTypes`
 
-The token hook accepts `authorization_code` and `refresh_token` and refuses every other `grant_type`. To leave another official grant to Better Auth, name it on the plugin: `sigmaProvider({ additionalGrantTypes: ["client_credentials"] })`. The client still has to authenticate (a Bitcoin signature, or a mode above), and the grant still has to be enabled in the OAuth provider and on the client.
+The token hook accepts `authorization_code` and `refresh_token` and refuses every other `grant_type`. To leave another official grant to Better Auth, name it on the plugin: `sigmaProvider({ additionalGrantTypes: ["client_credentials"] })`. The client still has to authenticate as described above, and the grant still has to be enabled in the OAuth provider and on the client.
 
 The provider plugin intercepts `POST /oauth2/token` to validate the Bitcoin-signed `X-Auth-Token` header — verifying the signature pubkey matches the `accountPubkey` registered for the OAuth client — and, unless `syncProfileToUser` is `false`, to update the user's name and avatar from their selected BAP profile once the token exchange succeeds.
 

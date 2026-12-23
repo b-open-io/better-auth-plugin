@@ -411,15 +411,16 @@ for (const grant of ["authorization_code", "refresh_token"] as const) {
 	});
 
 	describe(`real oauth-provider, ${grant}, option unset (as 0.0.102)`, () => {
-		test("a public client still needs a signature, a signed app still works", async () => {
+		test("a public client gets tokens with PKCE alone, a signed app still needs its signature", async () => {
 			const h = await boot("off");
 			const pub = await h.register("none");
-			h.publicIds.add(pub.client_id);
 			const code = await h.authorizationCode(pub.client_id);
 			const publicBody = h.enc(h.codeForm(pub.client_id, code));
-			const refused = await h.post(publicBody, {});
-			expect(refused.ok).toBe(false);
-			expect(refused.description ?? "").toMatch(/X-Auth-Token/);
+			const served = await h.post(publicBody, {});
+			expect({ ok: served.ok, d: served.description }).toEqual({
+				ok: true,
+				d: undefined,
+			});
 
 			const key = await h.keyedApp("signed-n", "none");
 			const signedCode = await h.authorizationCode("signed-n");
@@ -692,10 +693,11 @@ for (const grant of ["authorization_code", "refresh_token"] as const) {
 			"client_secret_basic",
 			"client_secret_post",
 		] as const) {
-			test(`${method}: refused until the server says so, then Better Auth authenticates it`, async () => {
+			test(`${method}: with a resolver set, refused until it says so, then Better Auth authenticates it`, async () => {
 				const { h, app, credentials, form } = await secretApp(method);
 				const c = credentials(app.client_id);
-				// No mode: the Bitcoin signature is still required, and this app has no key.
+				// The configured resolver gives no mode: the Bitcoin signature is still
+				// required, and this app has no key.
 				const first = h.codeForm(
 					app.client_id,
 					await h.authorizationCode(app.client_id),
@@ -815,7 +817,7 @@ describe("real oauth-provider: token requests and grant types", () => {
 				h.enc({ grant_type: "client_credentials", client_id: app.client_id }),
 				h.basic(app.client_id, app.client_secret as string),
 			);
-		// Not classified: still needs a Bitcoin signature.
+		// A resolver is set and gives no mode: still needs a Bitcoin signature.
 		expect((await request()).ok).toBe(false);
 		h.betterAuthIds.add(app.client_id);
 		const served = await request();

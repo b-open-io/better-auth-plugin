@@ -56,9 +56,18 @@ describe("better-auth package graph", () => {
 		expect(
 			Object.keys(deps).filter((n) => n.startsWith("@better-auth/")),
 		).toEqual([]);
+		// The one exception: `/provider/bitcoin-client-authentication` imports
+		// the provider's public extension API, so it is an optional peer on the
+		// release that has it, never a dependency.
 		expect(
 			Object.keys(peers).filter((n) => n.startsWith("@better-auth/")),
-		).toEqual([]);
+		).toEqual(["@better-auth/oauth-provider"]);
+		expect(peers["@better-auth/oauth-provider"]).toBe("^1.7.31");
+		expect(
+			(manifest.peerDependenciesMeta as Record<string, { optional?: boolean }>)[
+				"@better-auth/oauth-provider"
+			]?.optional,
+		).toBe(true);
 	});
 
 	test("resolves better-auth within the declared peer range", async () => {

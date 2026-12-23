@@ -6,53 +6,6 @@ export type ResolveOAuthClientAuthentication = (
 	client: Readonly<Record<string, unknown>>,
 ) => Promise<"sigma-signed" | "standard-public" | "better-auth-client" | null>;
 
-/** Fail closed: only explicitly classified, unowned public clients may defer to BA. */
-export async function mayUseStandardPublicOAuth(
-	value: unknown,
-	resolve?: ResolveOAuthClientAuthentication,
-): Promise<boolean> {
-	if (!value || typeof value !== "object") return false;
-	const client = value as Record<string, unknown>;
-	if (!resolve || typeof client.clientId !== "string" || !client.clientId)
-		return false;
-	if (client.disabled || client.tokenEndpointAuthMethod !== "none")
-		return false;
-	// A signed/owned client cannot be downgraded even by a mistaken resolver.
-	if (client.accountPubkey || client.ownerBapId || client.clientSecret)
-		return false;
-	// The resolver gets a frozen copy: it cannot alter the row this decision is about.
-	return (
-		(await resolve(client.clientId, Object.freeze({ ...client }))) ===
-		"standard-public"
-	);
-}
-
-/**
- * Fail closed: only an enabled client with no Bitcoin key and no owner, that
- * Better Auth can authenticate itself (a client secret or its own registered
- * key set, and a token endpoint method other than "none"), and that the server
- * explicitly classified as "better-auth-client". Such an app can never sign
- * with a Bitcoin key, so it leaves client authentication to Better Auth.
- */
-export async function mayLeaveClientAuthenticationToBetterAuth(
-	value: unknown,
-	resolve?: ResolveOAuthClientAuthentication,
-): Promise<boolean> {
-	if (!value || typeof value !== "object") return false;
-	const client = value as Record<string, unknown>;
-	if (!resolve || typeof client.clientId !== "string" || !client.clientId)
-		return false;
-	if (client.disabled) return false;
-	const method = client.tokenEndpointAuthMethod;
-	if (typeof method !== "string" || method === "none") return false;
-	if (client.accountPubkey || client.ownerBapId) return false;
-	if (!client.clientSecret && !client.jwks && !client.jwksUri) return false;
-	return (
-		(await resolve(client.clientId, Object.freeze({ ...client }))) ===
-		"better-auth-client"
-	);
-}
-
 /** The parts of a hook context the request check reads. */
 export interface TokenRequestView {
 	body?: unknown;
@@ -122,24 +75,6 @@ export async function requestNamesOnlyThisClient(
 	}
 }
 
-/**
- * The one decision both grants use to skip the Bitcoin signature: the option is
- * set, the request names only the client judged, the stored row is exactly that
- * client, and the row is an explicitly classified unowned public client. With
- * no resolver nothing here is read, so behaviour without the option is unchanged.
- */
-export async function standardPublicMayProceed(
-	view: TokenRequestView,
-	row: unknown,
-	resolve?: ResolveOAuthClientAuthentication,
-): Promise<boolean> {
-	if (!resolve || !row || typeof row !== "object") return false;
-	const clientId = (row as Record<string, unknown>).clientId;
-	if (typeof clientId !== "string" || !clientId) return false;
-	if (!(await requestNamesOnlyThisClient(view, clientId))) return false;
-	return mayUseStandardPublicOAuth(row, resolve);
-}
-
 /** The client a signed JWT claims to be (unverified; only used to refuse a mismatch). */
 function assertionNamesOnly(assertion: string, clientId: string): boolean {
 	const payload = assertion.split(".")[1];
@@ -169,12 +104,18 @@ export async function requestActsOnlyAsClient(
 		const body = view.body;
 		if (!body || typeof body !== "object" || Array.isArray(body)) return false;
 		const fields = body as Record<string, unknown>;
-		if (fields.client_id !== clientId) return false;
+		// The body names this client, or names none and a Basic header does.
+		const bodyNamesNone =
+			fields.client_id === undefined || fields.client_id === "";
+		if (!bodyNamesNone && fields.client_id !== clientId) return false;
+		let basicNamesIt = false;
 		for (const headers of [view.request?.headers, view.headers]) {
 			const authorization = headers?.get("authorization");
-			if (authorization != null && basicClientId(authorization) !== clientId)
-				return false;
+			if (authorization == null) continue;
+			if (basicClientId(authorization) !== clientId) return false;
+			basicNamesIt = true;
 		}
+		if (bodyNamesNone && !basicNamesIt) return false;
 		const query = view.query;
 		if (query && typeof query === "object") {
 			const q = query as Record<string, unknown>;
@@ -200,7 +141,12 @@ export async function requestActsOnlyAsClient(
 			if (type.includes("application/x-www-form-urlencoded")) {
 				const params = new URLSearchParams(await view.request.clone().text());
 				const ids = params.getAll("client_id");
-				if (ids.length !== 1 || ids[0] !== clientId) return false;
+				if (
+					bodyNamesNone
+						? ids.length !== 0
+						: ids.length !== 1 || ids[0] !== clientId
+				)
+					return false;
 				const raw = params.getAll("client_assertion");
 				if (raw.length > 1) return false;
 				assertions.push(...raw);
@@ -212,15 +158,27 @@ export async function requestActsOnlyAsClient(
 	}
 }
 
-/** The decision for an app the server classified "better-auth-client". */
-export async function betterAuthClientMayProceed(
-	view: TokenRequestView,
-	row: unknown,
-	resolve?: ResolveOAuthClientAuthentication,
-): Promise<boolean> {
-	if (!resolve || !row || typeof row !== "object") return false;
-	const clientId = (row as Record<string, unknown>).clientId;
-	if (typeof clientId !== "string" || !clientId) return false;
-	if (!(await requestActsOnlyAsClient(view, clientId))) return false;
-	return mayLeaveClientAuthenticationToBetterAuth(row, resolve);
+/**
+ * The client an assertion names, unverified: its `iss` and `sub`, which must be
+ * equal. JWT bearer assertions carry the claims in the second segment, the
+ * Bitcoin assertion in the first. Undefined when unreadable or they differ.
+ */
+export function assertedClientId(
+	assertionType: string,
+	assertion: string,
+): string | undefined {
+	const segment =
+		assertionType === "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+			? assertion.split(".")[1]
+			: assertion.split(".")[0];
+	if (!segment) return undefined;
+	try {
+		const claims = JSON.parse(
+			Buffer.from(segment, "base64url").toString("utf8"),
+		) as Record<string, unknown>;
+		if (typeof claims.iss !== "string" || !claims.iss) return undefined;
+		return claims.iss === claims.sub ? claims.iss : undefined;
+	} catch {
+		return undefined;
+	}
 }
