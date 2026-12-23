@@ -38,8 +38,13 @@ for (const grant of ["authorization_code", "refresh_token"]) {
 			accountPubkey: key.toPublicKey().toString(),
 			ownerBapId: "fixture-owner",
 		};
-		test("default continues requiring signature", async () => {
-			await expect(invoke(grant, publicClient)).rejects.toMatchObject({
+		test("an unowned public client defers to BA with no resolver", async () => {
+			expect(await invoke(grant, publicClient)).toBeUndefined();
+		});
+		test("an owned client with no key still needs its signature", async () => {
+			await expect(
+				invoke(grant, { ...publicClient, ownerBapId: "fixture-owner" }),
+			).rejects.toMatchObject({
 				body: {
 					error_description:
 						"Missing X-Auth-Token header for client authentication",

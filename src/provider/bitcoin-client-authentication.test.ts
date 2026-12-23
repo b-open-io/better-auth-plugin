@@ -49,7 +49,10 @@ const accountKeyFields = {
  * Bitcoin assertion method. "final": the hook gone, Better Auth alone with the
  * Bitcoin assertion method.
  */
-async function boot(stage: "transition" | "final") {
+async function boot(
+	stage: "transition" | "final",
+	resolver: "classify" | "unset" = "classify",
+) {
 	const publicIds = new Set<string>();
 	const betterAuthIds = new Set<string>();
 	const options = {
@@ -72,12 +75,14 @@ async function boot(stage: "transition" | "final") {
 			...(stage === "transition"
 				? [
 						sigmaProvider({
-							resolveOAuthClientAuthentication: async (clientId) =>
-								publicIds.has(clientId)
-									? "standard-public"
-									: betterAuthIds.has(clientId)
-										? "better-auth-client"
-										: "sigma-signed",
+							...(resolver === "classify" && {
+								resolveOAuthClientAuthentication: async (clientId: string) =>
+									publicIds.has(clientId)
+										? "standard-public"
+										: betterAuthIds.has(clientId)
+											? "better-auth-client"
+											: "sigma-signed",
+							}),
 						}),
 					]
 				: [accountKeyFields]),
@@ -566,6 +571,102 @@ describe("final: standard methods with Better Auth alone, both grants", () => {
 		expect([r1.ok, r2.ok, r3.ok]).toEqual([true, true, true]);
 	});
 });
+
+for (const resolver of ["classify", "unset"] as const) {
+	describe(`transition, resolver ${resolver}, nothing classified: standard methods reach Better Auth`, () => {
+		test("client_secret_basic with the Basic header alone (no client_id), then refresh", async () => {
+			const h = await boot("transition", resolver);
+			const app = await h.register("client_secret_basic");
+			const auth = basic(app.client_id, app.client_secret as string);
+			const first = await h.post(
+				h.codeFields(await h.code(app.client_id)),
+				auth,
+			);
+			expect({ ok: first.ok, e: first.error, d: first.description }).toEqual({
+				ok: true,
+				e: undefined,
+				d: undefined,
+			});
+			const refreshed = await h.post(
+				{ grant_type: "refresh_token", refresh_token: first.refresh as string },
+				auth,
+			);
+			expect(refreshed.ok).toBe(true);
+		});
+
+		test("client_secret_basic with client_id too, client_secret_post, and none with PKCE", async () => {
+			const h = await boot("transition", resolver);
+			const basicApp = await h.register("client_secret_basic");
+			const postApp = await h.register("client_secret_post");
+			const publicApp = await h.register("none");
+			const viaBasic = await h.post(
+				{
+					...h.codeFields(await h.code(basicApp.client_id)),
+					client_id: basicApp.client_id,
+				},
+				basic(basicApp.client_id, basicApp.client_secret as string),
+			);
+			const postCreds = {
+				client_id: postApp.client_id,
+				client_secret: postApp.client_secret as string,
+			};
+			const viaPost = await h.post({
+				...h.codeFields(await h.code(postApp.client_id)),
+				...postCreds,
+			});
+			const viaPkce = await h.post({
+				...h.codeFields(await h.code(publicApp.client_id)),
+				client_id: publicApp.client_id,
+			});
+			expect([
+				viaBasic.description,
+				viaPost.description,
+				viaPkce.description,
+			]).toEqual([undefined, undefined, undefined]);
+			const r2 = await h.post({
+				grant_type: "refresh_token",
+				refresh_token: viaPost.refresh as string,
+				...postCreds,
+			});
+			const r3 = await h.post({
+				grant_type: "refresh_token",
+				refresh_token: viaPkce.refresh as string,
+				client_id: publicApp.client_id,
+			});
+			expect([r2.ok, r3.ok]).toEqual([true, true]);
+		});
+
+		test("a wrong secret, or a Basic header naming another app, is still refused", async () => {
+			const h = await boot("transition", resolver);
+			const app = await h.register("client_secret_basic");
+			const wrong = await h.post(
+				h.codeFields(await h.code(app.client_id)),
+				basic(app.client_id, "wrong"),
+			);
+			expect([wrong.ok, wrong.error]).toEqual([false, "invalid_client"]);
+			// A keyed app that also holds a secret (like a client_secret_basic Sigma app):
+			// its secret alone must not do, with or without client_id.
+			await h.store("keyed-secret", {
+				tokenEndpointAuthMethod: "client_secret_basic",
+				accountPubkey: PrivateKey.fromRandom().toPublicKey().toString(),
+				ownerBapId: "bap-owner",
+			});
+			const other = await h.register("none");
+			const viaHeader = await h.post(
+				h.codeFields(await h.code(other.client_id)),
+				basic("keyed-secret", "anything"),
+			);
+			const mismatched = await h.post(
+				{
+					...h.codeFields(await h.code(other.client_id)),
+					client_id: other.client_id,
+				},
+				basic("keyed-secret", "anything"),
+			);
+			expect([viaHeader.ok, mismatched.ok]).toEqual([false, false]);
+		});
+	});
+}
 
 describe("why every X-Auth-Token row must move first", () => {
 	test("transition: an owned 'none' app cannot use any assertion to skip X-Auth-Token", async () => {

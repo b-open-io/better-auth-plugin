@@ -16,11 +16,14 @@ import { parseAuthToken, verifyAuthToken } from "bitcoin-auth";
 import { z } from "zod";
 import { BITCOIN_CLIENT_ASSERTION_TYPE } from "../shared/bitcoin-client-assertion.js";
 import { sha256Base64UrlNoPad } from "../utils/webcrypto.js";
-import { assertBasicHeaderNamesThisClient } from "./basic-header-client.js";
 import {
-	betterAuthClientMayProceed,
+	assertBasicHeaderNamesThisClient,
+	basicHeaderClientId,
+} from "./basic-header-client.js";
+import {
 	type ResolveOAuthClientAuthentication,
-	standardPublicMayProceed,
+	requestActsOnlyAsClient,
+	requestNamesOnlyThisClient,
 	type TokenRequestView,
 } from "./oauth-client-authentication.js";
 import {
@@ -113,19 +116,13 @@ export interface SigmaProviderOptions {
 	 */
 	syncProfileToUser?: boolean;
 
-	/** Opt-in, off by default. Server-owned policy only: omitted or unknown modes
-	 * retain Bitcoin signatures. A mode must come from the server's own record of
-	 * how the client registered, never from request metadata or a missing key.
-	 *
-	 * - "standard-public": an enabled client with no secret, key or owner; Better
-	 *   Auth authenticates it (PKCE) without a Bitcoin signature.
-	 * - "better-auth-client": an enabled client with no Bitcoin key and no owner
-	 *   that has a client secret or its own registered key set (a token endpoint
-	 *   method other than "none"); Better Auth checks those credentials. A client
-	 *   with a Bitcoin key or an owner can never have this mode.
-	 *
-	 * In both, the request must name only that one client everywhere Better Auth
-	 * reads it from; otherwise the Bitcoin signature is required as before. */
+	/**
+	 * @deprecated No longer read. The token hook decides from the stored row:
+	 * an app with no account key and no owner is left to Better Auth, which
+	 * checks the method it registered (PKCE, a client secret or its own keys).
+	 * An app with a key or an owner needs its Bitcoin signature, or the Bitcoin
+	 * client assertion once its row uses that method.
+	 */
 	resolveOAuthClientAuthentication?: ResolveOAuthClientAuthentication;
 
 	/**
@@ -676,7 +673,12 @@ export const sigmaProvider = (
 							return;
 						}
 
-						const clientId = fields.client_id;
+						// The client Better Auth will act as: the body's client_id, or with
+						// none, the one an Authorization Basic header names.
+						const clientId =
+							fields.client_id === undefined || fields.client_id === ""
+								? basicHeaderClientId(ctx.headers, ctx.request?.headers)
+								: fields.client_id;
 						if (typeof clientId !== "string" || !clientId) {
 							throw new APIError("BAD_REQUEST", {
 								error: "invalid_request",
@@ -716,19 +718,18 @@ export const sigmaProvider = (
 							clientId,
 						);
 						const view = ctx as unknown as TokenRequestView;
-						// Better Auth still validates PKCE, grant, redirect, scopes and tokens
-						// (and, for "better-auth-client", the client's own credentials).
+						// An app with no account key and no owner never signs with a Bitcoin
+						// key: Better Auth checks the method it registered. The request must
+						// name only this client everywhere Better Auth reads one, so the
+						// client judged here is the one Better Auth acts as. A public client
+						// may carry no other credential at all.
 						if (
-							(await standardPublicMayProceed(
-								view,
-								clients[0],
-								options?.resolveOAuthClientAuthentication,
-							)) ||
-							(await betterAuthClientMayProceed(
-								view,
-								clients[0],
-								options?.resolveOAuthClientAuthentication,
-							))
+							!client.accountPubkey &&
+							!client.ownerBapId &&
+							((clients[0] as { tokenEndpointAuthMethod?: unknown })
+								.tokenEndpointAuthMethod === "none"
+								? await requestNamesOnlyThisClient(view, clientId)
+								: await requestActsOnlyAsClient(view, clientId))
 						) {
 							return;
 						}
@@ -788,7 +789,7 @@ export const sigmaProvider = (
 
 						debug.log("Client authenticated via Bitcoin signature");
 
-						// Nothing to return: the body already carries this client_id, and
+						// Nothing to return: the request already names this client, and
 						// returning a copy of ctx would overwrite changes that earlier hooks
 						// made to the request (for example a corrected resource address).
 						return;

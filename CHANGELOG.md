@@ -7,6 +7,8 @@
 - `/server` exports `createBitcoinClientAssertion`, and `exchangeCodeForTokens` takes `clientAuthentication: "bitcoin-assertion"`. The default is still `"x-auth-token"`. Switch only after Sigma has moved your app to the new method; until then Sigma refuses the assertion.
 
 ### Changed
+- **Standard apps no longer need the resolver.** The token hook leaves an app with no account key and no owner to Better Auth, which checks the method it registered: PKCE, a client secret or its own keys. The request must still name only that client everywhere Better Auth reads one. An app with a key or an owner needs its Bitcoin signature as before. `resolveOAuthClientAuthentication` is deprecated and no longer read.
+- **Basic without `client_id`.** A request with no `client_id` in the form takes its client from the `Authorization: Basic` header, the way Better Auth reads it. Before, it was refused with "Missing client_id in request body".
 - The token hook leaves a request to Better Auth only when it carries a non-empty `client_assertion` of a type Better Auth checks (`jwt-bearer` or the Bitcoin method). Better Auth then refuses any client not registered for that method. An app stored as `none` with an account key or owner is never left to Better Auth this way. Empty, partial or unknown assertion fields, which Better Auth ignores, get the hook's usual checks. Requests without an assertion are checked exactly as before.
 
 ## 0.0.104
