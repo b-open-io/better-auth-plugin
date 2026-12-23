@@ -117,11 +117,15 @@ export interface SigmaProviderOptions {
 	syncProfileToUser?: boolean;
 
 	/**
-	 * @deprecated No longer read. The token hook decides from the stored row:
-	 * an app with no account key and no owner is left to Better Auth, which
-	 * checks the method it registered (PKCE, a client secret or its own keys).
-	 * An app with a key or an owner needs its Bitcoin signature, or the Bitcoin
-	 * client assertion once its row uses that method.
+	 * Optional deny policy, server-owned. Without it, an app with no account key
+	 * and no owner is left to Better Auth, which checks the method it registered
+	 * (PKCE, a client secret or its own keys). With it, such an app is left to
+	 * Better Auth only when the resolver returns the mode matching its row:
+	 * "standard-public" for a "none" row, "better-auth-client" for any other.
+	 * Any other answer keeps the Bitcoin signature requirement, and a throw fails
+	 * the request. An app with an account key or an owner always needs its
+	 * signature. A mode must come from the server's own record of how the client
+	 * registered, never from request metadata.
 	 */
 	resolveOAuthClientAuthentication?: ResolveOAuthClientAuthentication;
 
@@ -722,16 +726,28 @@ export const sigmaProvider = (
 						// key: Better Auth checks the method it registered. The request must
 						// name only this client everywhere Better Auth reads one, so the
 						// client judged here is the one Better Auth acts as. A public client
-						// may carry no other credential at all.
+						// may carry no other credential, and a "none" row holding a secret
+						// is never treated as public. A configured resolver can only deny:
+						// it must return the mode matching the row, and a throw fails the
+						// request.
+						const row = clients[0] as Record<string, unknown>;
+						const isPublic = row.tokenEndpointAuthMethod === "none";
 						if (
-							!client.accountPubkey &&
-							!client.ownerBapId &&
-							((clients[0] as { tokenEndpointAuthMethod?: unknown })
-								.tokenEndpointAuthMethod === "none"
+							!row.accountPubkey &&
+							!row.ownerBapId &&
+							!(isPublic && row.clientSecret) &&
+							(isPublic
 								? await requestNamesOnlyThisClient(view, clientId)
 								: await requestActsOnlyAsClient(view, clientId))
 						) {
-							return;
+							const resolve = options?.resolveOAuthClientAuthentication;
+							if (
+								!resolve ||
+								(await resolve(clientId, Object.freeze({ ...row }))) ===
+									(isPublic ? "standard-public" : "better-auth-client")
+							) {
+								return;
+							}
 						}
 
 						// Validate client authentication via Bitcoin signature

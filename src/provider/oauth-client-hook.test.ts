@@ -41,6 +41,56 @@ for (const grant of ["authorization_code", "refresh_token"]) {
 		test("an unowned public client defers to BA with no resolver", async () => {
 			expect(await invoke(grant, publicClient)).toBeUndefined();
 		});
+		test("a configured resolver that throws fails the request", async () => {
+			await expect(
+				invoke(grant, publicClient, {
+					resolveOAuthClientAuthentication: async () => {
+						throw new Error("policy store down");
+					},
+				}),
+			).rejects.toThrow("policy store down");
+		});
+		for (const junk of [
+			null,
+			"sigma-signed",
+			"better-auth-client",
+			"STANDARD-PUBLIC",
+		]) {
+			test(`a configured resolver returning ${JSON.stringify(junk)} keeps the signature for a public row`, async () => {
+				await expect(
+					invoke(grant, publicClient, {
+						resolveOAuthClientAuthentication: async () => junk as never,
+					}),
+				).rejects.toMatchObject({
+					body: {
+						error_description:
+							"Missing X-Auth-Token header for client authentication",
+					},
+				});
+			});
+		}
+		test("a resolver cannot alter the row it judges", async () => {
+			const row = { ...publicClient };
+			await expect(
+				invoke(grant, row, {
+					resolveOAuthClientAuthentication: async (_id, client) => {
+						(client as Record<string, unknown>).accountPubkey = "x";
+						return "standard-public";
+					},
+				}),
+			).rejects.toThrow();
+			expect(row).toEqual(publicClient);
+		});
+		test("a 'none' row holding a secret is never public", async () => {
+			await expect(
+				invoke(grant, { ...publicClient, clientSecret: "s" }),
+			).rejects.toMatchObject({
+				body: {
+					error_description:
+						"Missing X-Auth-Token header for client authentication",
+				},
+			});
+		});
 		test("an owned client with no key still needs its signature", async () => {
 			await expect(
 				invoke(grant, { ...publicClient, ownerBapId: "fixture-owner" }),

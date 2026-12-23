@@ -1,6 +1,6 @@
 import { basicClientId } from "./basic-header-client.js";
 
-/** @deprecated Kept for the deprecated `resolveOAuthClientAuthentication` option; never read. */
+/** Trusted server policy. Never return this mode from request-controlled metadata. */
 export type ResolveOAuthClientAuthentication = (
 	clientId: string,
 	client: Readonly<Record<string, unknown>>,

@@ -693,10 +693,18 @@ for (const grant of ["authorization_code", "refresh_token"] as const) {
 			"client_secret_basic",
 			"client_secret_post",
 		] as const) {
-			test(`${method}: Better Auth authenticates it with no mode from the server`, async () => {
+			test(`${method}: with a resolver set, refused until it says so, then Better Auth authenticates it`, async () => {
 				const { h, app, credentials, form } = await secretApp(method);
 				const c = credentials(app.client_id);
-				// An app with no key and no owner needs no classification.
+				// The configured resolver gives no mode: the Bitcoin signature is still
+				// required, and this app has no key.
+				const first = h.codeForm(
+					app.client_id,
+					await h.authorizationCode(app.client_id),
+				);
+				const before = await h.post(h.enc({ ...first, ...c.form }), c.headers);
+				expect(before.ok).toBe(false);
+				h.betterAuthIds.add(app.client_id);
 				const live = await form(app.client_id);
 				const after = await h.post(h.enc({ ...live, ...c.form }), c.headers);
 				expect({ ok: after.ok, d: after.description }).toEqual({
@@ -809,7 +817,9 @@ describe("real oauth-provider: token requests and grant types", () => {
 				h.enc({ grant_type: "client_credentials", client_id: app.client_id }),
 				h.basic(app.client_id, app.client_secret as string),
 			);
-		// No key and no owner: Better Auth authenticates it, no classification needed.
+		// A resolver is set and gives no mode: still needs a Bitcoin signature.
+		expect((await request()).ok).toBe(false);
+		h.betterAuthIds.add(app.client_id);
 		const served = await request();
 		expect({ ok: served.ok, e: served.error, d: served.description }).toEqual({
 			ok: true,

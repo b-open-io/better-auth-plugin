@@ -243,7 +243,27 @@ async function boot(
 			audience,
 		}),
 	});
+	/** Gives the resolver (when one is set) the mode matching how the app registered. */
+	const classify = (
+		id: string,
+		mode: "standard-public" | "better-auth-client",
+	) => (mode === "standard-public" ? publicIds : betterAuthIds).add(id);
+	/** Adds an account key and owner to a registered app, keeping its secret. */
+	const keyExisting = async (clientId: string) => {
+		const key = PrivateKey.fromRandom();
+		await context.adapter.update({
+			model: "oauthClient",
+			where: [{ field: "clientId", value: clientId }],
+			update: {
+				accountPubkey: key.toPublicKey().toString(),
+				ownerBapId: "bap-owner",
+			},
+		});
+		return key;
+	};
 	return {
+		classify,
+		keyExisting,
 		publicIds,
 		betterAuthIds,
 		store,
@@ -573,10 +593,11 @@ describe("final: standard methods with Better Auth alone, both grants", () => {
 });
 
 for (const resolver of ["classify", "unset"] as const) {
-	describe(`transition, resolver ${resolver}, nothing classified: standard methods reach Better Auth`, () => {
+	describe(`transition, resolver ${resolver}: standard methods reach Better Auth`, () => {
 		test("client_secret_basic with the Basic header alone (no client_id), then refresh", async () => {
 			const h = await boot("transition", resolver);
 			const app = await h.register("client_secret_basic");
+			h.classify(app.client_id, "better-auth-client");
 			const auth = basic(app.client_id, app.client_secret as string);
 			const first = await h.post(
 				h.codeFields(await h.code(app.client_id)),
@@ -599,6 +620,9 @@ for (const resolver of ["classify", "unset"] as const) {
 			const basicApp = await h.register("client_secret_basic");
 			const postApp = await h.register("client_secret_post");
 			const publicApp = await h.register("none");
+			h.classify(basicApp.client_id, "better-auth-client");
+			h.classify(postApp.client_id, "better-auth-client");
+			h.classify(publicApp.client_id, "standard-public");
 			const viaBasic = await h.post(
 				{
 					...h.codeFields(await h.code(basicApp.client_id)),
@@ -667,6 +691,91 @@ for (const resolver of ["classify", "unset"] as const) {
 		});
 	});
 }
+
+describe("transition: a configured resolver can only deny", () => {
+	test("an unkeyed app the resolver calls sigma-signed still needs a signature", async () => {
+		const h = await boot("transition", "classify");
+		const secretApp = await h.register("client_secret_basic");
+		const publicApp = await h.register("none");
+		const viaBasic = await h.post(
+			h.codeFields(await h.code(secretApp.client_id)),
+			basic(secretApp.client_id, secretApp.client_secret as string),
+		);
+		const viaPkce = await h.post({
+			...h.codeFields(await h.code(publicApp.client_id)),
+			client_id: publicApp.client_id,
+		});
+		expect([viaBasic.description, viaPkce.description]).toEqual([
+			"Missing X-Auth-Token header for client authentication",
+			"Missing X-Auth-Token header for client authentication",
+		]);
+	});
+
+	test("a mode that does not match the row denies", async () => {
+		const h = await boot("transition", "classify");
+		const secretApp = await h.register("client_secret_basic");
+		const publicApp = await h.register("none");
+		h.classify(secretApp.client_id, "standard-public");
+		h.classify(publicApp.client_id, "better-auth-client");
+		const viaBasic = await h.post(
+			h.codeFields(await h.code(secretApp.client_id)),
+			basic(secretApp.client_id, secretApp.client_secret as string),
+		);
+		const viaPkce = await h.post({
+			...h.codeFields(await h.code(publicApp.client_id)),
+			client_id: publicApp.client_id,
+		});
+		expect([viaBasic.ok, viaPkce.ok]).toEqual([false, false]);
+	});
+});
+
+describe("transition: rows that never reach Better Auth unsigned", () => {
+	test("a 'none' row holding a client secret", async () => {
+		const h = await boot("transition", "unset");
+		await h.store("none-with-secret", {
+			tokenEndpointAuthMethod: "none",
+			clientSecret: "stored-secret-value",
+		});
+		const r = await h.post({
+			...h.codeFields(await h.code("none-with-secret")),
+			client_id: "none-with-secret",
+		});
+		expect(r.description).toBe(
+			"Missing X-Auth-Token header for client authentication",
+		);
+	});
+
+	for (const grant of ["authorization_code", "refresh_token"] as const) {
+		test(`${grant}: a keyed app with a real secret cannot use the secret alone`, async () => {
+			const h = await boot("transition", "unset");
+			const app = await h.register("client_secret_basic");
+			const auth = basic(app.client_id, app.client_secret as string);
+			let refresh: string | undefined;
+			if (grant === "refresh_token") {
+				const first = await h.post(
+					h.codeFields(await h.code(app.client_id)),
+					auth,
+				);
+				expect(first.ok).toBe(true);
+				refresh = first.refresh;
+			}
+			await h.keyExisting(app.client_id);
+			const fields =
+				grant === "authorization_code"
+					? h.codeFields(await h.code(app.client_id))
+					: { grant_type: "refresh_token", refresh_token: refresh as string };
+			const headerOnly = await h.post(fields, auth);
+			const withId = await h.post(
+				{ ...fields, client_id: app.client_id },
+				auth,
+			);
+			expect([headerOnly.description, withId.description]).toEqual([
+				"Missing X-Auth-Token header for client authentication",
+				"Missing X-Auth-Token header for client authentication",
+			]);
+		});
+	}
+});
 
 describe("why every X-Auth-Token row must move first", () => {
 	test("transition: an owned 'none' app cannot use any assertion to skip X-Auth-Token", async () => {
