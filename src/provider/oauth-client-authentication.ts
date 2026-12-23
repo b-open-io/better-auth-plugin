@@ -157,3 +157,28 @@ export async function requestActsOnlyAsClient(
 		return false;
 	}
 }
+
+/**
+ * The client an assertion names, unverified: its `iss` and `sub`, which must be
+ * equal. JWT bearer assertions carry the claims in the second segment, the
+ * Bitcoin assertion in the first. Undefined when unreadable or they differ.
+ */
+export function assertedClientId(
+	assertionType: string,
+	assertion: string,
+): string | undefined {
+	const segment =
+		assertionType === "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+			? assertion.split(".")[1]
+			: assertion.split(".")[0];
+	if (!segment) return undefined;
+	try {
+		const claims = JSON.parse(
+			Buffer.from(segment, "base64url").toString("utf8"),
+		) as Record<string, unknown>;
+		if (typeof claims.iss !== "string" || !claims.iss) return undefined;
+		return claims.iss === claims.sub ? claims.iss : undefined;
+	} catch {
+		return undefined;
+	}
+}

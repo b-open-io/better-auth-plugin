@@ -21,6 +21,7 @@ import {
 	basicHeaderClientId,
 } from "./basic-header-client.js";
 import {
+	assertedClientId,
 	type ResolveOAuthClientAuthentication,
 	requestActsOnlyAsClient,
 	requestNamesOnlyThisClient,
@@ -123,8 +124,13 @@ export interface SigmaProviderOptions {
 	 * Better Auth only when the resolver returns the mode matching its row:
 	 * "standard-public" for a "none" row, "better-auth-client" for any other.
 	 * Any other answer keeps the Bitcoin signature requirement, and a throw fails
-	 * the request. An app with an account key or an owner always needs its
-	 * signature. A mode must come from the server's own record of how the client
+	 * the request. The resolver gates every path, assertions included: a request
+	 * with a client assertion is judged for the client its client_id names, or
+	 * with none, the client its iss and sub name (they must agree with each other
+	 * and with client_id). Only "better-auth-client" lets such an app's assertion
+	 * through; any other answer or a throw is invalid_client. Apps registered for
+	 * the Bitcoin assertion method are checked by Better Auth against their own
+	 * key. An app with an account key or an owner always needs its signature. A mode must come from the server's own record of how the client
 	 * registered, never from request metadata.
 	 */
 	resolveOAuthClientAuthentication?: ResolveOAuthClientAuthentication;
@@ -670,10 +676,60 @@ export const sigmaProvider = (
 							fields.client_assertion.length > 0 &&
 							(fields.client_assertion_type === JWT_BEARER_ASSERTION_TYPE ||
 								fields.client_assertion_type === BITCOIN_CLIENT_ASSERTION_TYPE);
-						if (
-							assertionToBetterAuth &&
-							(fields.client_id === undefined || fields.client_id === "")
-						) {
+						const resolve = options?.resolveOAuthClientAuthentication;
+						const bodyNamesNoClient =
+							fields.client_id === undefined || fields.client_id === "";
+						if (assertionToBetterAuth && resolve) {
+							// A configured resolver gates this path too. The client is the
+							// body's client_id, or the assertion's iss and sub (unverified,
+							// only to choose the row the resolver judges; Better Auth then
+							// verifies the assertion against that same client).
+							const asserted = assertedClientId(
+								fields.client_assertion_type as string,
+								fields.client_assertion as string,
+							);
+							if (
+								!asserted ||
+								(!bodyNamesNoClient && fields.client_id !== asserted)
+							)
+								throw new APIError("UNAUTHORIZED", {
+									error: "invalid_client",
+									error_description:
+										"client_id and the client assertion must name the same client",
+								});
+							const found = await ctx.context.adapter.findMany({
+								model: "oauthClient",
+								where: [{ field: "clientId", value: asserted }],
+							});
+							const asRow = found[0] as Record<string, unknown> | undefined;
+							if (!asRow)
+								throw new APIError("UNAUTHORIZED", {
+									error: "invalid_client",
+									error_description: `OAuth client not registered: ${asserted}`,
+								});
+							if (
+								asRow.tokenEndpointAuthMethod === BITCOIN_CLIENT_ASSERTION_TYPE
+							) {
+								// Better Auth checks the Bitcoin assertion against the row's own key.
+								return;
+							}
+							let mode: unknown;
+							try {
+								mode =
+									!asRow.accountPubkey && !asRow.ownerBapId
+										? await resolve(asserted, Object.freeze({ ...asRow }))
+										: undefined;
+							} catch {
+								mode = undefined;
+							}
+							if (mode === "better-auth-client") return;
+							throw new APIError("UNAUTHORIZED", {
+								error: "invalid_client",
+								error_description:
+									"client assertion is not accepted for this client",
+							});
+						}
+						if (assertionToBetterAuth && bodyNamesNoClient) {
 							return;
 						}
 
@@ -740,7 +796,6 @@ export const sigmaProvider = (
 								? await requestNamesOnlyThisClient(view, clientId)
 								: await requestActsOnlyAsClient(view, clientId))
 						) {
-							const resolve = options?.resolveOAuthClientAuthentication;
 							if (
 								!resolve ||
 								(await resolve(clientId, Object.freeze({ ...row }))) ===

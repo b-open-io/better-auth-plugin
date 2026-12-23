@@ -55,6 +55,7 @@ async function boot(
 ) {
 	const publicIds = new Set<string>();
 	const betterAuthIds = new Set<string>();
+	let resolverFails = false;
 	const options = {
 		baseURL: ORIGIN,
 		secret: "bitcoin-assertion-secret-0123456789abcdef",
@@ -76,12 +77,14 @@ async function boot(
 				? [
 						sigmaProvider({
 							...(resolver === "classify" && {
-								resolveOAuthClientAuthentication: async (clientId: string) =>
-									publicIds.has(clientId)
+								resolveOAuthClientAuthentication: async (clientId: string) => {
+									if (resolverFails) throw new Error("policy store down");
+									return publicIds.has(clientId)
 										? "standard-public"
 										: betterAuthIds.has(clientId)
 											? "better-auth-client"
-											: "sigma-signed",
+											: "sigma-signed";
+								},
 							}),
 						}),
 					]
@@ -262,6 +265,9 @@ async function boot(
 		return key;
 	};
 	return {
+		failResolver: () => {
+			resolverFails = true;
+		},
 		classify,
 		keyExisting,
 		publicIds,
@@ -288,11 +294,11 @@ async function keySet() {
 		alg: "ES256",
 		use: "sig",
 	};
-	const sign = (clientId: string) =>
+	const sign = (clientId: string, subject = clientId) =>
 		new SignJWT({})
 			.setProtectedHeader({ alg: "ES256", kid: "k1" })
 			.setIssuer(clientId)
-			.setSubject(clientId)
+			.setSubject(subject)
 			.setAudience(TOKEN_URL)
 			.setIssuedAt()
 			.setExpirationTime("2m")
@@ -433,7 +439,8 @@ for (const stage of ["transition", "final"] as const) {
 			const h = await boot(stage);
 			const ks = await keySet();
 			const app = await h.register("private_key_jwt", { jwks: ks.jwks });
-			// No resolver classification: the assertion alone decides.
+			// With the transition resolver set, it must allow the app.
+			h.classify(app.client_id, "better-auth-client");
 			const first = await h.post({
 				...h.codeFields(await h.code(app.client_id)),
 				client_assertion_type: JWT_BEARER,
@@ -726,6 +733,82 @@ describe("transition: a configured resolver can only deny", () => {
 			client_id: publicApp.client_id,
 		});
 		expect([viaBasic.ok, viaPkce.ok]).toEqual([false, false]);
+	});
+});
+
+describe("transition: a configured resolver gates assertion requests too", () => {
+	async function jwtApp(classified: boolean) {
+		const h = await boot("transition", "classify");
+		const ks = await keySet();
+		const app = await h.register("private_key_jwt", { jwks: ks.jwks });
+		if (classified) h.classify(app.client_id, "better-auth-client");
+		return { h, ks, id: app.client_id };
+	}
+	const assertion = async (
+		ks: Awaited<ReturnType<typeof keySet>>,
+		iss: string,
+		sub = iss,
+	) => ({
+		client_assertion_type: JWT_BEARER,
+		client_assertion: await ks.sign(iss, sub),
+	});
+
+	test("no client_id: denied unless the resolver allows the asserted client", async () => {
+		const denied = await jwtApp(false);
+		const r = await denied.h.post({
+			...denied.h.codeFields(await denied.h.code(denied.id)),
+			...(await assertion(denied.ks, denied.id)),
+		});
+		expect([r.ok, r.error]).toEqual([false, "invalid_client"]);
+		const allowed = await jwtApp(true);
+		const ok = await allowed.h.post({
+			...allowed.h.codeFields(await allowed.h.code(allowed.id)),
+			...(await assertion(allowed.ks, allowed.id)),
+		});
+		expect(ok.ok).toBe(true);
+	});
+
+	test("with client_id: denied unless the resolver allows it", async () => {
+		const { h, ks, id } = await jwtApp(false);
+		const r = await h.post({
+			...h.codeFields(await h.code(id)),
+			client_id: id,
+			...(await assertion(ks, id)),
+		});
+		expect([r.ok, r.error]).toEqual([false, "invalid_client"]);
+	});
+
+	test("a client_id that differs from the assertion is refused", async () => {
+		const { h, ks, id } = await jwtApp(true);
+		const other = await h.register("none");
+		h.classify(other.client_id, "standard-public");
+		const r = await h.post({
+			...h.codeFields(await h.code(id)),
+			client_id: other.client_id,
+			...(await assertion(ks, id)),
+		});
+		expect([r.ok, r.error]).toEqual([false, "invalid_client"]);
+	});
+
+	test("an assertion whose iss and sub differ is refused", async () => {
+		const { h, ks, id } = await jwtApp(true);
+		const other = await h.register("none");
+		h.classify(other.client_id, "standard-public");
+		const r = await h.post({
+			...h.codeFields(await h.code(id)),
+			...(await assertion(ks, other.client_id, id)),
+		});
+		expect([r.ok, r.error]).toEqual([false, "invalid_client"]);
+	});
+
+	test("a resolver that throws on the assertion path refuses", async () => {
+		const { h, ks, id } = await jwtApp(true);
+		h.failResolver();
+		const r = await h.post({
+			...h.codeFields(await h.code(id)),
+			...(await assertion(ks, id)),
+		});
+		expect(r.ok).toBe(false);
 	});
 });
 

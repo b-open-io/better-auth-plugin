@@ -921,7 +921,11 @@ Without this option, the rules above decide. With it, an app with no key and no 
 - `"standard-public"` for a `"none"` row;
 - `"better-auth-client"` for any other method.
 
-Any other answer keeps the signature requirement, and a throw or rejection fails the request. The resolver cannot let a keyed or owned app skip its signature. It receives a frozen copy of the row, is called on every request, and must decide from the server's own record of how the client registered, never from request metadata.
+Any other answer keeps the signature requirement, and a throw or rejection fails the request.
+
+The resolver gates every path, client assertions included. For a request with a client assertion, the client judged is the one `client_id` names, or, when there is none, the one the assertion's `iss` and `sub` name. `iss` and `sub` must be equal, and must match `client_id` when both are present; otherwise the request is refused with `invalid_client`. Only `"better-auth-client"` lets such an app's assertion through to Better Auth; any other answer, or a throw, is `invalid_client`. An app registered for the Bitcoin assertion method is checked by Better Auth against its own key. Without a resolver, assertions are left to Better Auth as described above.
+
+The resolver cannot let a keyed or owned app skip its signature. It receives a frozen copy of the row, is called on every request, and must decide from the server's own record of how the client registered, never from request metadata.
 
 ### `additionalGrantTypes`
 
