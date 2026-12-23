@@ -264,7 +264,14 @@ async function boot(
 		});
 		return key;
 	};
+	const setFields = async (clientId: string, update: Row) =>
+		context.adapter.update({
+			model: "oauthClient",
+			where: [{ field: "clientId", value: clientId }],
+			update,
+		});
 	return {
+		setFields,
 		failResolver: () => {
 			resolverFails = true;
 		},
@@ -809,6 +816,79 @@ describe("transition: a configured resolver gates assertion requests too", () =>
 			...(await assertion(ks, id)),
 		});
 		expect(r.ok).toBe(false);
+	});
+});
+
+describe("transition: keyed or owned apps never use a JWT assertion", () => {
+	for (const resolver of ["classify", "unset"] as const) {
+		for (const [name, extra] of Object.entries({
+			"key only": {
+				accountPubkey: PrivateKey.fromRandom().toPublicKey().toString(),
+			},
+			"owner only": { ownerBapId: "bap-owner" },
+		})) {
+			test(`resolver ${resolver}, ${name}: private_key_jwt is refused even when allowed`, async () => {
+				const h = await boot("transition", resolver);
+				const ks = await keySet();
+				const app = await h.register("private_key_jwt", { jwks: ks.jwks });
+				h.classify(app.client_id, "better-auth-client");
+				const code = await h.code(app.client_id);
+				await h.setFields(app.client_id, extra);
+				const r = await h.post({
+					...h.codeFields(code),
+					client_assertion_type: JWT_BEARER,
+					client_assertion: await ks.sign(app.client_id),
+				});
+				expect([r.ok, r.description]).toEqual([
+					false,
+					"client assertion is not accepted for this client",
+				]);
+			});
+		}
+	}
+
+	test("a key-only 'none' app still needs X-Auth-Token without an assertion", async () => {
+		const h = await boot("transition", "unset");
+		await h.store("key-only", {
+			tokenEndpointAuthMethod: "none",
+			accountPubkey: PrivateKey.fromRandom().toPublicKey().toString(),
+		});
+		const r = await h.post({
+			...h.codeFields(await h.code("key-only")),
+			client_id: "key-only",
+		});
+		expect(r.description).toBe(
+			"Missing X-Auth-Token header for client authentication",
+		);
+	});
+
+	test("a client_id that differs from the assertion is refused by the hook", async () => {
+		const h = await boot("transition", "unset");
+		const ks = await keySet();
+		const app = await h.register("private_key_jwt", { jwks: ks.jwks });
+		const r = await h.post({
+			...h.codeFields(await h.code(app.client_id)),
+			client_id: "someone-else",
+			client_assertion_type: JWT_BEARER,
+			client_assertion: await ks.sign(app.client_id),
+		});
+		expect(r.description).toBe(
+			"client_id and the client assertion must name the same client",
+		);
+	});
+
+	test("a Bitcoin-method app cannot send a JWT assertion", async () => {
+		const h = await boot("transition", "classify");
+		await h.keyedApp("btc-app", BITCOIN_CLIENT_ASSERTION_TYPE);
+		const ks = await keySet();
+		const r = await h.post({
+			...h.codeFields(await h.code("btc-app")),
+			client_assertion_type: JWT_BEARER,
+			client_assertion: await ks.sign("btc-app"),
+		});
+		expect(r.description).toBe(
+			"client assertion is not accepted for this client",
+		);
 	});
 });
 

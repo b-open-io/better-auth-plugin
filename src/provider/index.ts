@@ -43,6 +43,20 @@ import {
 const JWT_BEARER_ASSERTION_TYPE =
 	"urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 
+/** A deep, frozen copy of a stored row: a resolver can read it but change nothing. */
+function frozenCopy(
+	row: Record<string, unknown>,
+): Readonly<Record<string, unknown>> {
+	const freeze = (value: unknown): unknown => {
+		if (value && typeof value === "object" && !Object.isFrozen(value)) {
+			Object.freeze(value);
+			for (const inner of Object.values(value)) freeze(inner);
+		}
+		return value;
+	};
+	return freeze(structuredClone(row)) as Readonly<Record<string, unknown>>;
+}
+
 const hashToken = (token: string): Promise<string> =>
 	sha256Base64UrlNoPad(token);
 
@@ -679,11 +693,10 @@ export const sigmaProvider = (
 						const resolve = options?.resolveOAuthClientAuthentication;
 						const bodyNamesNoClient =
 							fields.client_id === undefined || fields.client_id === "";
-						if (assertionToBetterAuth && resolve) {
-							// A configured resolver gates this path too. The client is the
-							// body's client_id, or the assertion's iss and sub (unverified,
-							// only to choose the row the resolver judges; Better Auth then
-							// verifies the assertion against that same client).
+						if (assertionToBetterAuth) {
+							// The client is the body's client_id, or the assertion's iss and
+							// sub (unverified, only to choose the row judged here; Better Auth
+							// then verifies the assertion against that same client).
 							const asserted = assertedClientId(
 								fields.client_assertion_type as string,
 								fields.client_assertion as string,
@@ -707,30 +720,36 @@ export const sigmaProvider = (
 									error: "invalid_client",
 									error_description: `OAuth client not registered: ${asserted}`,
 								});
+							const refuse = (): never => {
+								throw new APIError("UNAUTHORIZED", {
+									error: "invalid_client",
+									error_description:
+										"client assertion is not accepted for this client",
+								});
+							};
+							// An app on the Bitcoin method: Better Auth checks the Bitcoin
+							// assertion against the row's own key. Nothing else is accepted.
 							if (
 								asRow.tokenEndpointAuthMethod === BITCOIN_CLIENT_ASSERTION_TYPE
 							) {
-								// Better Auth checks the Bitcoin assertion against the row's own key.
-								return;
+								if (
+									fields.client_assertion_type === BITCOIN_CLIENT_ASSERTION_TYPE
+								)
+									return;
+								refuse();
 							}
+							// Any other app with a Bitcoin key or an owner proves itself with
+							// its signature, never with an assertion.
+							if (asRow.accountPubkey || asRow.ownerBapId) refuse();
+							if (!resolve) return;
 							let mode: unknown;
 							try {
-								mode =
-									!asRow.accountPubkey && !asRow.ownerBapId
-										? await resolve(asserted, Object.freeze({ ...asRow }))
-										: undefined;
+								mode = await resolve(asserted, frozenCopy(asRow));
 							} catch {
 								mode = undefined;
 							}
 							if (mode === "better-auth-client") return;
-							throw new APIError("UNAUTHORIZED", {
-								error: "invalid_client",
-								error_description:
-									"client assertion is not accepted for this client",
-							});
-						}
-						if (assertionToBetterAuth && bodyNamesNoClient) {
-							return;
+							refuse();
 						}
 
 						// The client Better Auth will act as: the body's client_id, or with
@@ -760,18 +779,6 @@ export const sigmaProvider = (
 						}
 
 						const client = clients[0] as OAuthClient;
-						// Never for an owned or keyed app stored as "none": it signs with
-						// X-Auth-Token until its row moves to the Bitcoin assertion method.
-						if (
-							assertionToBetterAuth &&
-							!(
-								(clients[0] as { tokenEndpointAuthMethod?: unknown })
-									.tokenEndpointAuthMethod === "none" &&
-								(client.accountPubkey || client.ownerBapId)
-							)
-						) {
-							return;
-						}
 						assertBasicHeaderNamesThisClient(
 							ctx.headers,
 							ctx.request?.headers,
@@ -798,7 +805,7 @@ export const sigmaProvider = (
 						) {
 							if (
 								!resolve ||
-								(await resolve(clientId, Object.freeze({ ...row }))) ===
+								(await resolve(clientId, frozenCopy(row))) ===
 									(isPublic ? "standard-public" : "better-auth-client")
 							) {
 								return;

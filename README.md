@@ -905,15 +905,20 @@ writes nothing to `user` and skips the profile read.
 
 ### When the token endpoint needs a Bitcoin signature
 
-`POST /oauth2/token` (both `authorization_code` and `refresh_token`) needs a valid Bitcoin-signed `X-Auth-Token` from:
-- every app whose stored client has an `accountPubkey` or an `ownerBapId`;
-- every app stored with `tokenEndpointAuthMethod: "none"` that also holds a client secret.
+`POST /oauth2/token` covers both `authorization_code` and `refresh_token`. These rules hold whatever any option says:
 
-These rules are the same whatever any option says.
+- **An app with an `accountPubkey` or an `ownerBapId`** sends a valid Bitcoin-signed `X-Auth-Token`. The one exception is an app registered for the Bitcoin assertion method (`/provider/bitcoin-client-authentication`): it sends that assertion instead, and Better Auth checks it against the app's own key. Such an app can never authenticate with a JWT assertion or a client secret.
+- **An app stored with `tokenEndpointAuthMethod: "none"` that also holds a client secret** needs the signature too.
+- **Any other app has no Bitcoin key,** so Better Auth checks the method it registered:
+  - PKCE for `"none"`;
+  - its client secret, sent in a Basic header (with or without `client_id` in the form) or in the form;
+  - its own keys (`private_key_jwt`).
 
-Any other app has no Bitcoin key, so Better Auth checks the method it registered: PKCE for `"none"`, its client secret (Basic, with or without `client_id` in the form, or in the form), or its own keys (`private_key_jwt`). This holds only when the request names that one client everywhere Better Auth reads a client from. For a public client that is the body, the raw form, the query, the URL and the `Authorization` header, and the request may carry no other credential. For any other client it is the body, the raw form, a Basic header (decoded as Better Auth decodes it) and a `client_assertion`'s `iss`/`sub`. Otherwise the signature is required.
+  This holds only when the request names that one client everywhere Better Auth reads one from:
+  - **For a public client:** the body, the raw form, the query, the URL and the `Authorization` header. The request may carry no other credential.
+  - **For any other client:** the body, the raw form, a Basic header (decoded as Better Auth decodes it), and the `iss` and `sub` of a `client_assertion`. `iss` and `sub` must be equal, and must match `client_id` when one is sent.
 
-A request whose non-empty `client_assertion` is of type `jwt-bearer` or the Bitcoin assertion method (`/provider/bitcoin-client-authentication`) is left to Better Auth. Better Auth refuses any client not registered for that method. This never applies to a keyed or owned `"none"` app.
+  Otherwise the signature is required.
 
 ### `resolveOAuthClientAuthentication` (optional deny policy)
 
@@ -923,9 +928,9 @@ Without this option, the rules above decide. With it, an app with no key and no 
 
 Any other answer keeps the signature requirement, and a throw or rejection fails the request.
 
-The resolver gates every path, client assertions included. For a request with a client assertion, the client judged is the one `client_id` names, or, when there is none, the one the assertion's `iss` and `sub` name. `iss` and `sub` must be equal, and must match `client_id` when both are present; otherwise the request is refused with `invalid_client`. Only `"better-auth-client"` lets such an app's assertion through to Better Auth; any other answer, or a throw, is `invalid_client`. An app registered for the Bitcoin assertion method is checked by Better Auth against its own key. Without a resolver, assertions are left to Better Auth as described above.
+The resolver gates every path for these apps, client assertions included. The one path it does not see is an app registered for the Bitcoin assertion method, which Better Auth checks against the app's own key. For a request with a client assertion, the client judged is the one `client_id` names, or, when there is none, the one the assertion's `iss` and `sub` name. `iss` and `sub` must be equal, and must match `client_id` when both are present; otherwise the request is refused with `invalid_client`. Only `"better-auth-client"` lets such an app's assertion through to Better Auth; any other answer, or a throw, is `invalid_client`. An app registered for the Bitcoin assertion method is checked by Better Auth against its own key. Without a resolver, assertions are left to Better Auth as described above.
 
-The resolver cannot let a keyed or owned app skip its signature. It receives a frozen copy of the row, is called on every request, and must decide from the server's own record of how the client registered, never from request metadata.
+The resolver cannot let a keyed or owned app skip its signature. It receives a deep-frozen copy of the row, is called on every request, and must decide from the server's own record of how the client registered, never from request metadata.
 
 ### `additionalGrantTypes`
 

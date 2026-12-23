@@ -81,6 +81,18 @@ for (const grant of ["authorization_code", "refresh_token"]) {
 			).rejects.toThrow();
 			expect(row).toEqual(publicClient);
 		});
+		test("a resolver cannot alter nested fields of the row it judges", async () => {
+			const row = { ...publicClient, redirectUris: ["https://a.example/cb"] };
+			await expect(
+				invoke(grant, row, {
+					resolveOAuthClientAuthentication: async (_id, client) => {
+						(client.redirectUris as string[]).push("https://evil.example");
+						return "standard-public";
+					},
+				}),
+			).rejects.toThrow();
+			expect(row.redirectUris).toEqual(["https://a.example/cb"]);
+		});
 		test("a 'none' row holding a secret is never public", async () => {
 			await expect(
 				invoke(grant, { ...publicClient, clientSecret: "s" }),
