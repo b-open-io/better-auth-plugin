@@ -654,6 +654,18 @@ export const sigmaProvider = (
 							});
 						}
 
+						// An RFC 7523 client assertion (private_key_jwt, or the Bitcoin
+						// assertion from sigmaBitcoinClientAuthentication) is Better Auth's to
+						// check. It names the client and refuses any method other than the one
+						// the client registered, so an app registered for "none", a secret or
+						// X-Auth-Token cannot use an assertion to skip its own check.
+						if (
+							fields.client_assertion !== undefined ||
+							fields.client_assertion_type !== undefined
+						) {
+							return;
+						}
+
 						const clientId = fields.client_id;
 						if (typeof clientId !== "string" || !clientId) {
 							throw new APIError("BAD_REQUEST", {

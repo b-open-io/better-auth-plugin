@@ -105,16 +105,6 @@ for (const grant of ["authorization_code", "refresh_token"]) {
 				body: { client_id: "pub" },
 				raw: `${base}&client_id=pub&client_secret=s`,
 			},
-			"client_assertion in body": {
-				body: {
-					client_id: "pub",
-					client_assertion: "jwt",
-					client_assertion_type: "t",
-				},
-			},
-			"client_assertion_type alone": {
-				body: { client_id: "pub", client_assertion_type: "t" },
-			},
 			"empty client_secret still counts": {
 				body: { client_id: "pub", client_secret: "" },
 			},
@@ -146,6 +136,25 @@ for (const grant of ["authorization_code", "refresh_token"]) {
 			test(`${name}: the signature is still required`, async () => {
 				const result = await invoke(grant, shape, on);
 				expect(result.passed).toBe(false);
+			});
+		}
+		// A client assertion is Better Auth's to check: it names its own client and
+		// is refused for any client not registered for that assertion method
+		// (bitcoin-client-authentication.test.ts proves this on the real provider).
+		for (const [name, body] of Object.entries({
+			"client_assertion in body": {
+				client_id: "pub",
+				client_assertion: "jwt",
+				client_assertion_type: "t",
+			},
+			"client_assertion_type alone": {
+				client_id: "pub",
+				client_assertion_type: "t",
+			},
+		})) {
+			test(`${name}: left to Better Auth`, async () => {
+				expect((await invoke(grant, { body }, on)).passed).toBe(true);
+				expect((await invoke(grant, { body }, {})).passed).toBe(true);
 			});
 		}
 		test("with the option unset the same shapes behave as before (all refused for a missing signature)", async () => {
