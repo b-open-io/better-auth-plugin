@@ -503,6 +503,44 @@ for (const grant of ["authorization_code", "refresh_token"] as const) {
 	});
 }
 
+describe("final: standard methods with Better Auth alone, both grants", () => {
+	test("Basic header with no client_id, secret in the body, and none with PKCE, then refresh", async () => {
+		const h = await boot("final");
+		const basicApp = await h.register("client_secret_basic");
+		const postApp = await h.register("client_secret_post");
+		const publicApp = await h.register("none");
+		const auth = basic(basicApp.client_id, basicApp.client_secret as string);
+		const viaBasic = await h.post(
+			h.codeFields(await h.code(basicApp.client_id)),
+			auth,
+		);
+		const postCreds = {
+			client_id: postApp.client_id,
+			client_secret: postApp.client_secret as string,
+		};
+		const viaPost = await h.post({
+			...h.codeFields(await h.code(postApp.client_id)),
+			...postCreds,
+		});
+		const viaPkce = await h.post({
+			...h.codeFields(await h.code(publicApp.client_id)),
+			client_id: publicApp.client_id,
+		});
+		expect([viaBasic.ok, viaPost.ok, viaPkce.ok]).toEqual([true, true, true]);
+		const refresh = (token: string | undefined) => ({
+			grant_type: "refresh_token",
+			refresh_token: token as string,
+		});
+		const r1 = await h.post(refresh(viaBasic.refresh), auth);
+		const r2 = await h.post({ ...refresh(viaPost.refresh), ...postCreds });
+		const r3 = await h.post({
+			...refresh(viaPkce.refresh),
+			client_id: publicApp.client_id,
+		});
+		expect([r1.ok, r2.ok, r3.ok]).toEqual([true, true, true]);
+	});
+});
+
 describe("why every X-Auth-Token row must move first", () => {
 	test("transition: an owned 'none' app cannot use any assertion to skip X-Auth-Token", async () => {
 		const h = await boot("transition");
