@@ -362,6 +362,32 @@ for (const stage of ["transition", "final"] as const) {
 			]);
 		});
 
+		test("an assertion signed with the BSM scheme is refused", async () => {
+			const h = await boot(stage);
+			const key = await h.keyedApp("btc-app", BITCOIN_CLIENT_ASSERTION_TYPE);
+			const now = Math.floor(Date.now() / 1000);
+			const claims = JSON.stringify({
+				iss: "btc-app",
+				sub: "btc-app",
+				aud: TOKEN_URL,
+				iat: now,
+				exp: now + 60,
+				jti: crypto.randomUUID(),
+			});
+			const token = getAuthToken({
+				privateKeyWif: key.toWif(),
+				requestPath: `/api/auth${TOKEN}`,
+				body: claims,
+				scheme: "bsm",
+			} as never);
+			const r = await h.post({
+				...h.codeFields(await h.code("btc-app")),
+				client_assertion_type: BITCOIN_CLIENT_ASSERTION_TYPE,
+				client_assertion: `${Buffer.from(claims).toString("base64url")}.${token}`,
+			});
+			expect([r.ok, r.error]).toEqual([false, "invalid_client"]);
+		});
+
 		test("an app registered for another method cannot use the Bitcoin assertion", async () => {
 			const h = await boot(stage);
 			const key = await h.keyedApp("none-app", "none");

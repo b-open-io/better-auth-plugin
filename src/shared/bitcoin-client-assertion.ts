@@ -146,7 +146,12 @@ export function verifyBitcoinClientAssertionSignature(
 	const path = audiencePath(expectedAudience);
 	if (!path || c.aud !== expectedAudience) return null;
 	const parsed = parseAuthToken(token);
-	if (!parsed?.pubkey || !parsed.timestamp) return null;
+	// One scheme only: the one createBitcoinClientAssertion signs with.
+	if (!parsed?.pubkey || !parsed.timestamp || parsed.scheme !== "brc77")
+		return null;
+	// The token's own timestamp is the target, so this checks the signature and
+	// keeps the timestamp within maxAgeMinutes of now. Expiry and replay come from
+	// the claims, through Better Auth's consumeClientAssertion.
 	const valid = verifyAuthToken(
 		token,
 		{ requestPath: path, timestamp: parsed.timestamp, body: claimsText },
