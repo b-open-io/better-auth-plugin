@@ -14,6 +14,7 @@ import {
 } from "better-auth/plugins/organization";
 import { parseAuthToken, verifyAuthToken } from "bitcoin-auth";
 import { z } from "zod";
+import { BITCOIN_CLIENT_ASSERTION_TYPE } from "../shared/bitcoin-client-assertion.js";
 import { sha256Base64UrlNoPad } from "../utils/webcrypto.js";
 import { assertBasicHeaderNamesThisClient } from "./basic-header-client.js";
 import {
@@ -34,6 +35,10 @@ import {
  * `@better-auth/utils`, which is a transitive package of `better-auth` and is
  * not resolvable under strict (non-flattened) installs.
  */
+/** RFC 7523's assertion type, the one Better Auth's private_key_jwt reads. */
+const JWT_BEARER_ASSERTION_TYPE =
+	"urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
+
 const hashToken = (token: string): Promise<string> =>
 	sha256Base64UrlNoPad(token);
 
@@ -654,14 +659,19 @@ export const sigmaProvider = (
 							});
 						}
 
-						// An RFC 7523 client assertion (private_key_jwt, or the Bitcoin
-						// assertion from sigmaBitcoinClientAuthentication) is Better Auth's to
-						// check. It names the client and refuses any method other than the one
-						// the client registered, so an app registered for "none", a secret or
-						// X-Auth-Token cannot use an assertion to skip its own check.
+						// A client assertion Better Auth will check itself: both fields
+						// non-empty, of a type it has registered. Better Auth names the
+						// client from the assertion and refuses any client not registered
+						// for that method. Any other shape (empty, partial or unknown
+						// fields, which Better Auth ignores) gets the checks below.
+						const assertionToBetterAuth =
+							typeof fields.client_assertion === "string" &&
+							fields.client_assertion.length > 0 &&
+							(fields.client_assertion_type === JWT_BEARER_ASSERTION_TYPE ||
+								fields.client_assertion_type === BITCOIN_CLIENT_ASSERTION_TYPE);
 						if (
-							fields.client_assertion !== undefined ||
-							fields.client_assertion_type !== undefined
+							assertionToBetterAuth &&
+							(fields.client_id === undefined || fields.client_id === "")
 						) {
 							return;
 						}
@@ -688,6 +698,18 @@ export const sigmaProvider = (
 						}
 
 						const client = clients[0] as OAuthClient;
+						// Never for an owned or keyed app stored as "none": it signs with
+						// X-Auth-Token until its row moves to the Bitcoin assertion method.
+						if (
+							assertionToBetterAuth &&
+							!(
+								(clients[0] as { tokenEndpointAuthMethod?: unknown })
+									.tokenEndpointAuthMethod === "none" &&
+								(client.accountPubkey || client.ownerBapId)
+							)
+						) {
+							return;
+						}
 						assertBasicHeaderNamesThisClient(
 							ctx.headers,
 							ctx.request?.headers,

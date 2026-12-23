@@ -7,7 +7,7 @@
 - `/server` exports `createBitcoinClientAssertion`, and `exchangeCodeForTokens` takes `clientAuthentication: "bitcoin-assertion"`. The default is still `"x-auth-token"`. Switch only after Sigma has moved your app to the new method; until then Sigma refuses the assertion.
 
 ### Changed
-- The token hook leaves any request carrying `client_assertion` or `client_assertion_type` to Better Auth, which checks it against the method the client registered. An app registered for `none`, a client secret or X-Auth-Token cannot use an assertion to skip its own check. Requests without an assertion are checked exactly as before.
+- The token hook leaves a request to Better Auth only when it carries a non-empty `client_assertion` of a type Better Auth checks (`jwt-bearer` or the Bitcoin method). Better Auth then refuses any client not registered for that method. An app stored as `none` with an account key or owner is never left to Better Auth this way. Empty, partial or unknown assertion fields, which Better Auth ignores, get the hook's usual checks. Requests without an assertion are checked exactly as before.
 
 ## 0.0.104
 

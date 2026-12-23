@@ -449,6 +449,60 @@ for (const stage of ["transition", "final"] as const) {
 	});
 }
 
+for (const grant of ["authorization_code", "refresh_token"] as const) {
+	describe(`transition, ${grant}: empty or unknown assertion fields cannot skip X-Auth-Token`, () => {
+		const shapes: Record<string, Record<string, string>> = {
+			"empty client_assertion": { client_assertion: "" },
+			"empty client_assertion with a known type": {
+				client_assertion: "",
+				client_assertion_type: JWT_BEARER,
+			},
+			"client_assertion_type alone, empty": { client_assertion_type: "" },
+			"both empty": { client_assertion: "", client_assertion_type: "" },
+			"unknown assertion type": {
+				client_assertion: "x",
+				client_assertion_type: "urn:example:other",
+			},
+		};
+		for (const [name, extra] of Object.entries(shapes)) {
+			test(`${name}: refused for an owned 'none' app`, async () => {
+				const h = await boot("transition");
+				const key = await h.keyedApp("legacy-app", "none");
+				let fields: Record<string, string>;
+				if (grant === "authorization_code") {
+					fields = {
+						...h.codeFields(await h.code("legacy-app")),
+						client_id: "legacy-app",
+					};
+				} else {
+					// A real refresh token, from a properly signed code exchange.
+					const first = {
+						...h.codeFields(await h.code("legacy-app")),
+						client_id: "legacy-app",
+					};
+					const issued = await h.post(first, {
+						"x-auth-token": getAuthToken({
+							body: new URLSearchParams(first).toString(),
+							privateKeyWif: key.toWif(),
+							requestPath: `/api/auth${TOKEN}`,
+							scheme: "brc77",
+						} as never),
+					});
+					expect(issued.ok).toBe(true);
+					fields = {
+						grant_type: "refresh_token",
+						refresh_token: issued.refresh as string,
+						client_id: "legacy-app",
+					};
+				}
+				const r = await h.post({ ...fields, ...extra });
+				expect(r.ok).toBe(false);
+				expect(r.error).toBe("invalid_client");
+			});
+		}
+	});
+}
+
 describe("why every X-Auth-Token row must move first", () => {
 	test("transition: an owned 'none' app cannot use any assertion to skip X-Auth-Token", async () => {
 		const h = await boot("transition");
@@ -493,6 +547,27 @@ describe("why every X-Auth-Token row must move first", () => {
 		expect([r.ok, r.description]).toEqual([
 			false,
 			"Missing X-Auth-Token header for client authentication",
+		]);
+	});
+
+	test("transition: with no client_id, an assertion naming an owned 'none' app is refused", async () => {
+		const h = await boot("transition");
+		const key = await h.keyedApp("legacy-app", "none");
+		const ks = await keySet();
+		const viaJwt = await h.post({
+			...h.codeFields(await h.code("legacy-app")),
+			client_assertion_type: JWT_BEARER,
+			client_assertion: await ks.sign("legacy-app"),
+		});
+		const viaBitcoin = await h.post({
+			...h.codeFields(await h.code("legacy-app")),
+			...h.assertionFields("legacy-app", key),
+		});
+		expect([viaJwt.ok, viaJwt.error, viaBitcoin.ok, viaBitcoin.error]).toEqual([
+			false,
+			"invalid_client",
+			false,
+			"invalid_client",
 		]);
 	});
 
